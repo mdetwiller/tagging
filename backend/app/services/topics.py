@@ -4,6 +4,7 @@ import bisect
 import hashlib
 import json
 import logging
+import re
 import threading
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -220,18 +221,20 @@ def read_prompt(instructions: str, batch: list[Item]) -> str:
     return "\n".join(parts)
 
 
-def _group_prompt(members: list[tuple[str, str, int]], questions: list[str], target: str) -> str:
+def _group_prompt(members: list[tuple[str, str, int]], questions: list[str], target: str, feedback: str = "") -> str:
     lines = "\n".join(f"{mid} | {text} | {count}" for mid, text, count in members)
     return f"""You are helping a qualitative researcher build a TOPIC codebook from recorded small-group community conversations. A topic names what people talk about (a domain of life, an institution, a place, a change or an event), not what they feel or argue about it. Interpretive themes are derived later, so keep topics broad and descriptive.
 
 Below are candidate topic labels drawn from highlights, as "id | label | number of highlights". Group them into {target}.
 
 Rules:
-- Give each group a short name (1 to 4 words) and a one- or two-sentence definition saying what belongs in it.
+- Each group is ONE clean subject category. Name it with a single noun or noun phrase (1 to 3 words), such as "Health", "Housing", "Faith" or "Public safety".
+- Never join two subjects in a name: no "and", "&", "/", "+" or commas (not "Arts and gatherings", "Health and care" or "Work/commerce"). If two subjects seem to belong together, either make them separate groups or fold the smaller one into the single subject it is closest to, and name the group after that subject.
+- Give each group a one- or two-sentence definition of that one subject, saying what belongs in it. Don't append a second subject ("Also covers ...").
 - Put every id that fits into exactly one group, using the ids exactly as given. Prefer covering many highlights over covering many labels.
 - The facilitator asks these guide questions in every conversation. A label that only restates one of them is structure, not a topic: list its id in question_echo_ids and put it in no group.
 {_questions_block(questions)}
-
+{feedback}
 LABELS:
 {lines}
 """
@@ -382,6 +385,14 @@ def apply_group_output(
     return groups, echoes
 
 
+_COMPOUND = re.compile(r"\band\b|&|/|\+|,", re.IGNORECASE)
+
+
+def compound_names(groups: list[Group]) -> list[str]:
+    """Names that join two subjects ("Arts and gatherings", "Work/commerce")."""
+    return [g.name for g in groups if _COMPOUND.search(g.name)]
+
+
 def merge_pass(
     label_counts: Counter[str],
     questions: list[str],
@@ -409,11 +420,25 @@ def merge_pass(
                 if final
                 else f"about {max(cfg.max_topics * 2, len(chunk) // 20)} intermediate groups (finer than the final topics)"
             )
-            output, i, o = client.call(
-                cfg.merge_model, cfg.merge_reasoning_effort, _group_prompt(rows, questions, target), GROUP_SCHEMA, "topic_groups"
-            )
-            usage.add(i, o)
-            g2, e2 = apply_group_output(output, members, warnings)
+            feedback = ""
+            for attempt in range(2):
+                output, i, o = client.call(
+                    cfg.merge_model, cfg.merge_reasoning_effort, _group_prompt(rows, questions, target, feedback), GROUP_SCHEMA, "topic_groups"
+                )
+                usage.add(i, o)
+                attempt_warnings: list[str] = []
+                g2, e2 = apply_group_output(output, members, attempt_warnings)
+                compound = compound_names(g2) if final else []
+                if not compound or attempt == 1:
+                    break
+                feedback = (
+                    "\nA previous answer joined two subjects in these names: "
+                    + "; ".join(f'"{n}"' for n in compound)
+                    + ". Split each into separate single-subject groups, or fold it into the one subject it is closest to.\n"
+                )
+            warnings.extend(attempt_warnings)
+            if compound:
+                warnings.append(f"Topic names still join two subjects after a retry: {compound}")
             next_groups.extend(g2)
             echoes.extend(e2)
         if final:

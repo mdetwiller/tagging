@@ -212,3 +212,50 @@ def test_run_stops_when_topic_count_is_out_of_range(cortico, tagging):
     run_dir = get_config().topics.dir_abspath / "t-few"
     assert (run_dir / "merge.json").is_file()
     assert not (run_dir / "topic_codebook.json").exists()
+
+
+def test_compound_names_flags_joined_subjects():
+    names = ["Health", "Arts and gatherings", "Work/commerce", "Faith & ritual", "Rock, paper", "Bandwidth", "Andover schools"]
+    flagged = topics.compound_names([Group(n, "", ["x"]) for n in names])
+    assert flagged == ["Arts and gatherings", "Work/commerce", "Faith & ritual", "Rock, paper"]
+
+
+def test_group_prompt_asks_for_single_subject_names():
+    prompt = topics._group_prompt([("L1", "clinics", 3)], [], "some topics")
+    assert "ONE clean subject category" in prompt
+    assert 'no "and", "&", "/"' in prompt
+
+
+class CompoundClient:
+    """Final merge answers with a compound name first; fixes it on retry when `fixes`."""
+
+    def __init__(self, fixes: bool):
+        self.fixes, self.prompts = fixes, []
+
+    def call(self, model, effort, prompt, schema, name):
+        self.prompts.append(prompt)
+        ids = re.findall(r"^(L\d+) \|", prompt, re.M)
+        retry = "previous answer joined two subjects" in prompt
+        first = "Health" if retry and self.fixes else "Health and care"
+        return {"groups": [
+            {"name": first, "definition": "d", "member_ids": ids[:1]},
+            {"name": "Housing", "definition": "d", "member_ids": ids[1:]},
+        ], "question_echo_ids": []}, 10, 1
+
+
+def test_merge_retries_once_when_names_join_two_subjects():
+    client = CompoundClient(fixes=True)
+    warnings: list[str] = []
+    groups, _ = topics.merge_pass(Counter({"clinics": 3, "rent": 2}), [], _cfg(), client, topics.Usage(), warnings)
+    assert [g.name for g in groups] == ["Health", "Housing"]
+    assert len(client.prompts) == 2 and '"Health and care"' in client.prompts[1]
+    assert not any("join two subjects" in w for w in warnings)
+
+
+def test_merge_warns_when_retry_still_joins_subjects():
+    client = CompoundClient(fixes=False)
+    warnings: list[str] = []
+    groups, _ = topics.merge_pass(Counter({"clinics": 3, "rent": 2}), [], _cfg(), client, topics.Usage(), warnings)
+    assert len(client.prompts) == 2
+    assert [g.name for g in groups] == ["Health and care", "Housing"]
+    assert any("Health and care" in w for w in warnings)

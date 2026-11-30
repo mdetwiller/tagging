@@ -184,7 +184,9 @@ topics (what people talk about), from which a thematic codebook is derived later
    no project or speaker names. The model gives each highlight 1 to 3 topic labels taken
    from the highlight only.
 2. A merge pass has `topics.merge_model` group the labels into topics, in stages when there
-   are more than `topics.merge_chunk_labels`. Labels that only restate a guide question are
+   are more than `topics.merge_chunk_labels`. Each topic is one subject with a single-noun-phrase
+   name; a final answer whose names join two subjects ("and", "&", "/", "+", commas) is
+   retried once, and any still joined are listed as warnings. Labels that only restate a guide question are
    dropped. The run stops if the result is outside `min_topics`..`max_topics`.
 3. Each topic gets its highlights, per-project counts and 3 example highlights (one per
    conversation), which become its exemplars on import.
