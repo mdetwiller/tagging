@@ -1,0 +1,206 @@
+[
+  {
+    "code_id": 86,
+    "name": "Human relationships",
+    "definition": "Use for how people meet, form friendships, relate to neighbors and strangers, or become isolated. This includes the values, judgments and everyday courtesies people learn or draw on in deciding how to treat others.",
+    "disagreements": 3,
+    "judged": 13,
+    "prompt_kind": "old",
+    "output": {
+      "name": null,
+      "definition": "Use for how people meet, form or maintain personal ties, relate to neighbors and strangers, or become isolated or divided. Include everyday courtesies and values when they are put into practice in how people recognize, understand, judge, or treat one another. A substantive interpersonal account can qualify even when it is not the highlight's main topic.",
+      "threshold": null,
+      "include": [
+        "Accounts of how people first meet, form friendships or other personal ties, or draw on existing ties during life transitions.",
+        "Everyday gestures of recognition, welcome, respect, or reciprocity that show how people relate to one another.",
+        "Personal commitments such as openness or humility when speakers explain how they use them to understand or treat others.",
+        "Gatherings and shared activities when the account shows how they create connection, reduce isolation, or build trust across differences.",
+        "Explicit links between social or material pressures and changes in interpersonal warmth, friction, or community divides.",
+        "Recognition of common ground across perceived divisions when the emphasis is on how people see or relate to one another."
+      ],
+      "exclude": [
+        "Volunteering, service delivery, or practical aid described without a substantive account of a personal tie or how people treat one another; praise for helping alone is not enough.",
+        "Professional communication, customer service, or workplace coordination without an account of interpersonal warmth, tension, or changing ties.",
+        "Institutional value statements, proposals for shared civic values, or abstract moral endorsements without an explanation of how people put those values into practice with one another.",
+        "Speaking and listening techniques or meeting procedures described only as ways to run a discussion or communicate effectively.",
+        "Events, platforms, or institutions mentioned only for their activities or operations, without a substantive account of personal connection, belonging, or isolation.",
+        "Resource access, group disparities, family life, or national belonging on their own, without a distinct account of how people meet, relate, or become divided."
+      ],
+      "rationale": "The rejected calls share an interpersonal setting or vocabulary, but their substance is volunteering, professional communication, or institutional values. The accepted calls contain a distinct account of connection, treatment, or division, sometimes as a secondary thread. Keeping the threshold at 0.5 preserves borderline positives; raising it enough to remove the false positives would also lose several accepted calls."
+    },
+    "input_tokens": 4537,
+    "output_tokens": 503,
+    "seconds": 10.6
+  },
+  {
+    "code_id": 86,
+    "name": "Human relationships",
+    "definition": "Use for how people meet, form friendships, relate to neighbors and strangers, or become isolated. This includes the values, judgments and everyday courtesies people learn or draw on in deciding how to treat others.",
+    "disagreements": 3,
+    "judged": 13,
+    "prompt_kind": "new",
+    "output": {
+      "change_type": "narrow",
+      "name": null,
+      "definition": "Use for how people meet, form or sustain relationships, navigate differences, or become isolated. This includes everyday kindness, personal help, and values or courtesies that guide how people treat one another. Include discussion of institutions, services, or shared values when it shows how people connect, become divided, or treat one another.",
+      "threshold": null,
+      "include": [],
+      "exclude": [],
+      "reason": null
+    },
+    "input_tokens": 4850,
+    "output_tokens": 119,
+    "seconds": 3.3
+  },
+  {
+    "code_id": 88,
+    "name": "Education",
+    "definition": "Use for teaching and learning in schools, universities and informal settings, including mentoring, civic instruction and research. In educational institutions, this extends to student life, access, governance, staffing, facilities and finance.",
+    "disagreements": 2,
+    "judged": 20,
+    "prompt_kind": "old",
+    "output": {
+      "name": null,
+      "definition": "Use for purposeful teaching, learning, mentoring, and educational research in formal or informal settings, including instruction in how to become an informed participant in public life. Also use for substantive discussion of educational institutions, including student experience, access, governance, staffing, facilities, and finance.",
+      "threshold": null,
+      "include": [
+        "Include explicit discussion of teaching people how to find, evaluate, or make sense of information, even when no class or curriculum is described.",
+        "Include intentional efforts to build historical or civic understanding through instruction, guided discussion, or educational use of public resources.",
+        "Include curriculum, assessment, classroom practice, expectations for educators, and mentoring about educational pathways.",
+        "Include student experiences, school climate, and activities that substantively engage students as a school community.",
+        "Include institutional decisions and conditions affecting education, such as admissions, affordability, district organization, funding, facilities, staffing, and how instruction is delivered."
+      ],
+      "exclude": [
+        "Exclude everyday parenting or moral socialization when the substance is the values being passed on rather than a distinct learning activity, skill, or body of knowledge. The word 'teach' alone is not enough.",
+        "Exclude discussion of news sources, distribution, or media credibility alone unless it addresses how people learn or are taught to become informed.",
+        "Exclude incidental mentions of a school, educator, or students when the institution merely supplies a venue or background and neither education nor school life is substantively discussed.",
+        "Exclude public decisions, historical remembrance, community service, or organized dialogue when there is no substantive educational purpose or issue involving an educational institution."
+      ],
+      "rationale": "The two disagreements call for opposite adjustments: everyday transmission of values should count less, while an explicit need to teach information literacy should count more. Changing the threshold alone cannot fix both because the rejected call scored higher than the missed positive. The revised rules keep the cutoff and preserve coverage of substantive school experiences and institutional issues, even in conversations that also concern neighboring topics."
+    },
+    "input_tokens": 6924,
+    "output_tokens": 432,
+    "seconds": 9.8
+  },
+  {
+    "code_id": 88,
+    "name": "Education",
+    "definition": "Use for teaching and learning in schools, universities and informal settings, including mentoring, civic instruction and research. In educational institutions, this extends to student life, access, governance, staffing, facilities and finance.",
+    "disagreements": 2,
+    "judged": 20,
+    "prompt_kind": "new",
+    "output": {
+      "change_type": "narrow",
+      "name": null,
+      "definition": "Use for teaching and learning in schools, universities and informal settings, including mentoring, civic instruction, media literacy and research. Informal education includes deliberate efforts to build knowledge or skills, not simply statements of values people hope to pass on. In educational institutions, this extends to student life, access, governance, staffing, facilities and finance.",
+      "threshold": null,
+      "include": [],
+      "exclude": [],
+      "reason": null
+    },
+    "input_tokens": 7236,
+    "output_tokens": 121,
+    "seconds": 3.2
+  },
+  {
+    "code_id": 89,
+    "name": "Information media",
+    "definition": "Use for the sources, devices and systems people use to produce, circulate and evaluate information. Examples include journalism, rumors, public announcements, online forums, phones, algorithmic feeds and AI-generated material.",
+    "disagreements": 1,
+    "judged": 15,
+    "prompt_kind": "old",
+    "output": {
+      "name": null,
+      "definition": "Use for the sources, formats, devices and systems through which people produce, circulate, encounter and evaluate information. Include widely circulating narratives and their perceived effects even when no specific source or channel is named.",
+      "threshold": 0.47,
+      "include": [
+        "Include recurring public narratives or impressions presented as circulating beyond an immediate conversation, especially when speakers contrast them with firsthand experience.",
+        "Include how reporting, public announcements, rumors, online posts, creators and algorithmic feeds select, frame or amplify information and shape public perceptions.",
+        "Include how people assess the credibility, authenticity, completeness or representativeness of information and hold its sources accountable.",
+        "Include uses of AI to generate material, supply answers or substitute for producing or interpreting information oneself.",
+        "Include how communication systems and access habits affect what people receive, share or attend to, including delivery failures and deliberate limits on use.",
+        "Include comparisons of media formats when the format affects attention, comprehension or interpretation."
+      ],
+      "exclude": [
+        "Do not infer a circulating narrative from pessimism, social division or disagreement alone; the speaker must describe or imply a broader stream of messages or portrayals.",
+        "Exclude interpersonal exchanges when the focus is on speaking, listening or managing disagreement rather than on a medium or the information it carries.",
+        "Exclude incidental mentions of devices, software or platforms that do not address their role in producing, delivering, consuming or evaluating information.",
+        "Do not code an issue merely because it is reported or discussed; look for substantive attention to how information about it is produced, framed, circulated, received or evaluated."
+      ],
+      "rationale": "The missed call treats a recurring public portrayal as distinct from what people experience directly, even though it names no outlet. The revised rules make that distinction explicit without treating general negativity or disagreement as media. A threshold of 0.47 captures the missed call at its current score and retains all other judged positives. Because no rejected highlights were supplied, check the lower cutoff against negative examples before adopting it permanently."
+    },
+    "input_tokens": 5865,
+    "output_tokens": 439,
+    "seconds": 9.6
+  },
+  {
+    "code_id": 89,
+    "name": "Information media",
+    "definition": "Use for the sources, devices and systems people use to produce, circulate and evaluate information. Examples include journalism, rumors, public announcements, online forums, phones, algorithmic feeds and AI-generated material.",
+    "disagreements": 1,
+    "judged": 15,
+    "prompt_kind": "new",
+    "output": {
+      "change_type": "threshold_only",
+      "name": null,
+      "definition": null,
+      "threshold": 0.47,
+      "include": [],
+      "exclude": [],
+      "reason": null
+    },
+    "input_tokens": 6175,
+    "output_tokens": 58,
+    "seconds": 1.9
+  },
+  {
+    "code_id": 90,
+    "name": "Conversation",
+    "definition": "Use for what people do when they speak and listen to one another, including asking questions, exchanging stories and working through disagreements. Use it for organized dialogue when the focus is on how discussions are convened, facilitated or documented.",
+    "disagreements": 26,
+    "judged": 27,
+    "prompt_kind": "old",
+    "output": {
+      "name": null,
+      "definition": "Use when speaking and listening are themselves a substantive focus: how people exchange perspectives, seek to understand one another, or do or do not engage in direct dialogue across differences. Include organized dialogue when its design, facilitation, or documentation is being examined, not merely carried out in the recorded session.",
+      "threshold": null,
+      "include": [
+        "Code accounts of how people ask, listen, respond, or share experiences when those practices are central to how they come to understand one another or work through disagreement.",
+        "Code accounts of what enables, discourages, or replaces direct dialogue across backgrounds or viewpoints when the focus is on whether people seek out and hear perspectives beyond their usual circles.",
+        "Code substantive reflection on how organized discussions are convened, facilitated, or documented when it explains how those choices shape participation or exchange."
+      ],
+      "exclude": [
+        "Do not code ordinary turn-taking, follow-up questions, rhetorical questions, corrections, affirmations, or quoted speech when they merely convey another subject.",
+        "Do not code routine session logistics, prompts, ground rules, introductions, or statements of values elicited during an opening exercise.",
+        "Do not code political or family rifts, social discomfort, or strained relationships merely because people describe arguments, restricted topics, or reluctance to speak; require a substantive focus on dialogue beyond illustrating the rift.",
+        "Do not code media use, online hostility, information quality, devices, or attention habits unless their effect on seeking out and engaging with other people's perspectives is a substantive focus.",
+        "Do not code gatherings, celebrations, commemorations, or accounts of community solidarity merely because people come together, speak, or share stories.",
+        "Do not code speech or language incidental to teaching, service access, discrimination, caregiving, or practical help when the focus is the underlying experience rather than the exchange itself."
+      ],
+      "rationale": "The rejected calls often treat the presence of talk, routine facilitation, or accounts of division as evidence that dialogue is the subject. The revised rules distinguish those cases from substantive attention to whether and how people engage with other perspectives. The accepted highlight makes that connection even though it also discusses media. Raising the threshold alone would miss that accepted call while retaining several higher-scoring rejections."
+    },
+    "input_tokens": 8672,
+    "output_tokens": 485,
+    "seconds": 10.8
+  },
+  {
+    "code_id": 90,
+    "name": "Conversation",
+    "definition": "Use for what people do when they speak and listen to one another, including asking questions, exchanging stories and working through disagreements. Use it for organized dialogue when the focus is on how discussions are convened, facilitated or documented.",
+    "disagreements": 26,
+    "judged": 27,
+    "prompt_kind": "new",
+    "output": {
+      "change_type": "narrow",
+      "name": null,
+      "definition": "Use for substantive discussion of how people engage with and come to understand one another through dialogue, especially across differences in experience, beliefs or opinions. This includes listening to understand, asking about others\u2019 perspectives, working through disagreement and examining barriers to such exchanges. Incidental speech, routine facilitation and accounts of division alone do not count.",
+      "threshold": null,
+      "include": [],
+      "exclude": [],
+      "reason": null
+    },
+    "input_tokens": 8983,
+    "output_tokens": 120,
+    "seconds": 3.0
+  }
+]

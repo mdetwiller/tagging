@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ..config import get_config
-from ..db import get_tagging_db
+from ..db import get_cortico_db, get_tagging_db
 from ..schemas import AcceptProposalRequest, DriftRequest
 from ..services import drift
 
@@ -45,6 +45,18 @@ def proposals(code_id: int, db: Session = Depends(get_tagging_db)) -> list[dict]
 def get_proposal(proposal_id: int, db: Session = Depends(get_tagging_db)) -> dict:
     try:
         return drift.serialize_proposal(db, drift.get_proposal(db, proposal_id))
+    except drift.ProposalNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/proposals/{proposal_id}/outliers")
+def outliers(
+    proposal_id: int, db: Session = Depends(get_tagging_db), db_c: Session = Depends(get_cortico_db)
+) -> dict:
+    """After "Test with Jev": the judged highlights still wrong and newly wrong under the
+    proposal, with counts of fixed and agreeing ones."""
+    try:
+        return drift.outliers(db_c, db, proposal_id)
     except drift.ProposalNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

@@ -80,6 +80,7 @@ def build_export(db_t: Session, db_c: Session) -> dict:
                 "proposed": p.proposed,
                 "applied": p.applied,
                 "rationale": p.rationale,
+                "change_type": (p.ai_metadata or {}).get("change_type"),
                 "score_summary": p.score_summary,
                 "tokens": p.tokens,
                 "model": (p.ai_metadata or {}).get("model"),

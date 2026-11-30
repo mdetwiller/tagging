@@ -18,10 +18,9 @@ class FakeDriftClient:
     """Offline stand-in for OpenAIDriftClient; records every call."""
 
     def __init__(self, output: dict | None = None, input_tokens: int = 1200, output_tokens: int = 300, error=None):
-        self.output = output if output is not None else {
-            "name": None, "definition": "People say officials ignore them.", "threshold": 0.6,
-            "include": ["Names a public official or office"], "exclude": [], "rationale": "Too broad.",
-        }
+        self.output = output if output is not None else _out(
+            "narrow", definition="People say officials ignore them.", include=["Names a public official or office"]
+        )
         self.input_tokens, self.output_tokens, self.error = input_tokens, output_tokens, error
         self.calls: list[tuple[str, dict]] = []
 
@@ -30,6 +29,16 @@ class FakeDriftClient:
         if self.error is not None:
             raise self.error
         return dict(self.output), self.input_tokens, self.output_tokens
+
+
+def _out(change_type: str, **fields) -> dict:
+    """A model output of the given change type; unset fields are null or empty."""
+    out = {
+        "change_type": change_type, "name": None, "definition": None, "threshold": None,
+        "include": [], "exclude": [], "reason": None,
+    }
+    out.update(fields)
+    return out
 
 
 @pytest.fixture(scope="module")
@@ -116,10 +125,9 @@ def test_disagreement_drafts_one_suggested_proposal(db, codes, highlights):
         "include": ["Mentions government"], "exclude": [],
     }
     assert p.proposed == {
-        "definition": "People say officials ignore them.", "threshold": 0.6,
-        "include": ["Names a public official or office"],
+        "definition": "People say officials ignore them.", "include": ["Names a public official or office"],
     }
-    assert p.rationale == "Too broad."
+    assert p.rationale == ""
     assert p.disagreements == [highlights[0][0]]
     assert p.session_judgments == 7
     assert p.tokens == 1500
@@ -128,8 +136,11 @@ def test_disagreement_drafts_one_suggested_proposal(db, codes, highlights):
     assert meta["reasoning_effort"] == get_config().drift.reasoning_effort
     assert (meta["input_tokens"], meta["output_tokens"]) == (1200, 300)
     assert meta["prompt"] == prompt
+    assert meta["change_type"] == "narrow"
+    assert meta["judged_count"] == 2
 
-    # The prompt carries the code, its rules, its neighbours and judged highlights, disagreements first.
+    # The prompt carries the code, its rules, the codebook's other active codes and judged
+    # highlights, disagreements first.
     assert "Feeling unheard" in prompt and "People in power do not listen." in prompt
     assert "Mentions government" in prompt
     assert "Civic voice" in prompt
@@ -137,10 +148,16 @@ def test_disagreement_drafts_one_suggested_proposal(db, codes, highlights):
     assert "Old code" not in prompt
     assert highlights[0][2] in prompt and highlights[1][2] in prompt
     assert prompt.index(highlights[0][2]) < prompt.index(highlights[1][2])
-    assert "not specific highlights" in prompt
+    assert "belong to several topics" in prompt
+    assert "40 to 60 words" in prompt
+    assert "never names another" in prompt
+    assert "at most 2 include" in prompt
+    # One disagreement is too few for a threshold change, so the option is not offered.
+    assert "threshold_only" not in prompt
 
     assert schema["additionalProperties"] is False
-    assert set(schema["required"]) == {"name", "definition", "threshold", "include", "exclude", "rationale"}
+    assert set(schema["required"]) == {"change_type", "name", "definition", "threshold", "include", "exclude", "reason"}
+    assert "rationale" not in schema["properties"]
 
 
 def test_second_draft_returns_suggested_without_call(db, codes, highlights):
@@ -160,11 +177,10 @@ def test_invalid_values_are_dropped(db, codes, highlights):
     rules.set_rules(db, a, ["Keep me"], [], "user")
     _disagree(db, a, highlights)
     fake = FakeDriftClient(
-        {
-            "name": "  being CONSULTED ", "definition": "  People in power do not listen. ",
-            "threshold": 1.4, "include": ["  Keep me ", "", "   "], "exclude": ["", "  "],
-            "rationale": "Nothing useful.",
-        }
+        _out(
+            "reframe", name="  being CONSULTED ", definition="  People in power do not listen. ",
+            include=["  Keep me ", "", "   "], exclude=["", "  "],
+        )
     )
     p = drift.draft(db, a, 5, fake)
     assert p.status == "no_change"
@@ -172,22 +188,19 @@ def test_invalid_values_are_dropped(db, codes, highlights):
     assert p.tokens == 1500
 
 
-def test_validation_keeps_valid_fields_and_caps_rules(db, codes, highlights, monkeypatch):
-    monkeypatch.setattr(get_config().drift, "merge_rules", False)
+def test_validation_keeps_valid_fields_and_caps_rules_at_two(db, codes, highlights):
     a = codes["A"]
     _disagree(db, a, highlights)
     fake = FakeDriftClient(
-        {
-            "name": "  Feeling ignored ", "definition": None, "threshold": 0.5,
-            "include": [f"rule {i}" for i in range(10)], "exclude": [" Only about family "],
-            "rationale": "r",
-        }
+        _out(
+            "reframe", name="  Feeling ignored ", include=[f"rule {i}" for i in range(10)],
+            exclude=[" Only about family "],
+        )
     )
     p = drift.draft(db, a, 5, fake)
     assert p.status == "suggested"
-    assert p.proposed == {
-        "name": "Feeling ignored", "include": [f"rule {i}" for i in range(8)], "exclude": ["Only about family"],
-    }
+    assert p.proposed == {"name": "Feeling ignored", "include": ["rule 0", "rule 1"], "exclude": ["Only about family"]}
+    assert len(fake.calls) == 1  # no second (merge) call
 
 
 @pytest.mark.parametrize("empty", [[], ["", " "]])
@@ -195,13 +208,108 @@ def test_empty_rules_list_means_no_change(db, codes, highlights, empty):
     a = codes["A"]
     rules.set_rules(db, a, ["Keep me"], [], "user")
     _disagree(db, a, highlights)
-    fake = FakeDriftClient(
-        {"name": None, "definition": None, "threshold": None, "include": empty, "exclude": [], "rationale": "r"}
-    )
+    fake = FakeDriftClient(_out("narrow", include=empty))
     p = drift.draft(db, a, 5, fake)
     assert p.status == "no_change"
     assert p.proposed == {}
     assert "empty list leaves" in fake.calls[0][0]
+
+
+@pytest.mark.parametrize(
+    "change_type, kept",
+    [
+        ("narrow", {"definition", "include"}),
+        ("widen", {"definition", "include"}),
+        ("reframe", {"name", "definition", "include"}),
+    ],
+)
+def test_change_type_limits_the_fields(db, codes, highlights, change_type, kept):
+    a = codes["A"]
+    _disagree(db, a, highlights)
+    fake = FakeDriftClient(
+        _out(change_type, name="Feeling ignored", definition="New text.", threshold=0.7, include=["A kind"])
+    )
+    p = drift.draft(db, a, 5, fake)
+    assert set(p.proposed) == kept
+    assert p.ai_metadata["change_type"] == change_type
+
+
+def _disagree_three(db, code_id: int, highlights) -> None:
+    """Highlights 2-4: AI yes, human no (three disagreements)."""
+    for h in highlights[2:5]:
+        _ai(db, code_id, h, 0.9)
+        judgments.judge(db, code_id, [h[0]], False)
+
+
+def test_threshold_only_needs_enough_disagreements(db, codes, highlights):
+    a = codes["A"]
+    _disagree(db, a, highlights)
+    out = _out("threshold_only", definition="Ignored.", threshold=0.7)
+    p = drift.draft(db, a, 5, FakeDriftClient(out))
+    # One disagreement: the threshold is dropped, and nothing else is allowed for this type.
+    assert p.status == "no_change" and p.proposed == {}
+
+    b = codes["B"]
+    _disagree_three(db, b, highlights)
+    fake = FakeDriftClient(out)
+    p = drift.draft(db, b, 5, fake)
+    assert p.status == "suggested"
+    assert p.proposed == {"threshold": 0.7}
+    assert "threshold_only" in fake.calls[0][0]
+
+
+def test_unknown_change_type_saves_no_change(db, codes, highlights):
+    a = codes["A"]
+    _disagree(db, a, highlights)
+    p = drift.draft(db, a, 5, FakeDriftClient(_out("rewrite", definition="New text.")))
+    assert p.status == "no_change"
+    assert p.proposed == {}
+
+
+def test_no_change_keeps_its_reason_and_waits_for_new_verdicts(db, codes, highlights):
+    a = codes["A"]
+    _disagree(db, a, highlights)
+    first = drift.draft(db, a, 5, FakeDriftClient(_out("no_change", reason="  Borderline calls.  ")))
+    assert first.status == "no_change"
+    assert first.rationale == "Borderline calls."
+    assert first.ai_metadata["change_type"] == "no_change"
+    assert first.ai_metadata["judged_count"] == 2
+
+    # Four more verdicts: still the same answer, without a call.
+    for h in highlights[2:6]:
+        judgments.judge(db, a, [h[0]], True)
+    fake = FakeDriftClient()
+    assert drift.draft(db, a, 5, fake).id == first.id
+    assert fake.calls == []
+
+    # The fifth new verdict allows a new draft.
+    judgments.judge(db, a, [highlights[6][0]], True)
+    again = drift.draft(db, a, 5, fake)
+    assert again.id != first.id
+    assert again.status == "suggested"
+    assert len(fake.calls) == 1
+
+
+def test_no_change_without_a_count_does_not_block(db, codes, highlights):
+    """Rows drafted before the count was stored never hold back a new draft."""
+    a = codes["A"]
+    _disagree(db, a, highlights)
+    db.add(DriftProposal(code_id=a, status="no_change", base={}, proposed={}, tokens=0, ai_metadata={}))
+    db.commit()
+    fake = FakeDriftClient()
+    assert drift.draft(db, a, 5, fake).status == "suggested"
+    assert len(fake.calls) == 1
+
+
+def test_prompt_shows_topic_labels(db, codes, highlights):
+    a = codes["A"]
+    code = db.get(Code, a)
+    code.x_source = {"topic_report": {"labels": [f"label {i}" for i in range(30)]}}
+    db.commit()
+    _disagree(db, a, highlights)
+    prompt = drift.build_prompt(db, code)
+    assert "label 0, label 1" in prompt
+    assert "label 19" in prompt and "label 20" not in prompt
 
 
 def test_unparseable_response_records_its_tokens(db, codes, highlights):
@@ -357,113 +465,3 @@ def test_openai_client_uses_configured_timeout(monkeypatch):
     assert config.drift.timeout_seconds == 120
     monkeypatch.setattr(config.drift, "timeout_seconds", 42.0)
     assert drift.client_options()["timeout"] == 42.0
-
-
-class ScriptedDriftClient(FakeDriftClient):
-    """Returns `outputs` in order, one per call."""
-
-    def __init__(self, outputs: list, input_tokens: int = 1200, output_tokens: int = 300):
-        super().__init__(input_tokens=input_tokens, output_tokens=output_tokens)
-        self.outputs = list(outputs)
-
-    def propose(self, prompt: str, schema: dict) -> tuple[dict, int, int]:
-        self.calls.append((prompt, schema))
-        out = self.outputs.pop(0)
-        if isinstance(out, Exception):
-            raise out
-        return dict(out), self.input_tokens, self.output_tokens
-
-
-def _first(include: list[str], exclude: list[str]) -> dict:
-    return {"name": None, "definition": None, "threshold": None, "include": include, "exclude": exclude, "rationale": "r"}
-
-
-def test_merge_pass_makes_each_rules_list_one_line(db, codes, highlights):
-    a = codes["A"]
-    _disagree(db, a, highlights)
-    fake = ScriptedDriftClient([
-        _first(["Names an official", "Describes being ignored"], ["Only about family", "Only about work"]),
-        {"include": "Names an official and describes being ignored.", "exclude": "Only about family or work."},
-    ])
-    p = drift.draft(db, a, 5, fake)
-    assert len(fake.calls) == 2
-    prompt, schema = fake.calls[1]
-    assert schema is drift.MERGE_SCHEMA
-    assert "- Describes being ignored" in prompt and "- Only about work" in prompt
-    assert p.status == "suggested"
-    assert p.proposed == {
-        "include": ["Names an official and describes being ignored."], "exclude": ["Only about family or work."],
-    }
-    assert p.tokens == 2 * (1200 + 300)
-    assert p.ai_metadata["input_tokens"] == 2400 and p.ai_metadata["output_tokens"] == 600
-    assert p.ai_metadata["merge"]["unmerged"]["include"] == ["Names an official", "Describes being ignored"]
-
-
-def test_merge_pass_skips_single_rule_lists(db, codes, highlights):
-    a = codes["A"]
-    _disagree(db, a, highlights)
-    fake = ScriptedDriftClient([_first(["Names an official"], [])])
-    p = drift.draft(db, a, 5, fake)
-    assert len(fake.calls) == 1
-    assert p.proposed == {"include": ["Names an official"]}
-    assert "merge" not in p.ai_metadata
-
-
-def test_merge_pass_only_merges_multi_rule_lists(db, codes, highlights):
-    a = codes["A"]
-    _disagree(db, a, highlights)
-    fake = ScriptedDriftClient([
-        _first(["One", "Two"], ["Only exclude"]),
-        {"include": "One and two.", "exclude": None},
-    ])
-    p = drift.draft(db, a, 5, fake)
-    assert "Exclude rules: (none; return null)" in fake.calls[1][0]
-    assert p.proposed == {"include": ["One and two."], "exclude": ["Only exclude"]}
-
-
-def test_merge_failure_keeps_the_unmerged_proposal(db, codes, highlights):
-    a = codes["A"]
-    _disagree(db, a, highlights)
-    fake = ScriptedDriftClient([
-        _first(["One", "Two"], []),
-        drift.DriftCallError("Unparseable model output", 700, 20),
-    ])
-    p = drift.draft(db, a, 5, fake)
-    assert p.status == "suggested"
-    assert p.proposed == {"include": ["One", "Two"]}
-    assert "Unparseable" in p.ai_metadata["merge"]["error"]
-    assert p.tokens == 1200 + 300 + 700 + 20
-
-
-def test_merge_blank_line_keeps_that_list(db, codes, highlights):
-    a = codes["A"]
-    _disagree(db, a, highlights)
-    fake = ScriptedDriftClient([_first(["One", "Two"], ["X", "Y"]), {"include": "  ", "exclude": "X or Y."}])
-    p = drift.draft(db, a, 5, fake)
-    assert p.proposed == {"include": ["One", "Two"], "exclude": ["X or Y."]}
-    assert p.ai_metadata["merge"]["kept_unmerged"] == ["include"]
-
-
-def test_merge_pass_respects_the_daily_cap(db, codes, highlights, monkeypatch):
-    a = codes["A"]
-    _disagree(db, a, highlights)
-    prompt = drift.build_prompt(db, db.get(Code, a))
-    # Room for the first call's estimate, but not for its real usage plus the merge pass.
-    monkeypatch.setattr(
-        get_config().drift, "daily_token_cap", drift.today_tokens(db) + drift.estimate_tokens(prompt) + 100
-    )
-    fake = ScriptedDriftClient([_first(["One", "Two"], [])], input_tokens=drift.estimate_tokens(prompt))
-    p = drift.draft(db, a, 5, fake)
-    assert len(fake.calls) == 1
-    assert p.proposed == {"include": ["One", "Two"]}
-    assert p.ai_metadata["merge"]["skipped"] == "Daily drift token limit reached"
-
-
-def test_merge_pass_can_be_turned_off(db, codes, highlights, monkeypatch):
-    monkeypatch.setattr(get_config().drift, "merge_rules", False)
-    a = codes["A"]
-    _disagree(db, a, highlights)
-    fake = ScriptedDriftClient([_first(["One", "Two"], [])])
-    p = drift.draft(db, a, 5, fake)
-    assert len(fake.calls) == 1
-    assert p.proposed == {"include": ["One", "Two"]}

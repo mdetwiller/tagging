@@ -74,7 +74,8 @@ class DriftConfig(BaseModel):
     daily_token_cap: int
     max_judged_examples: int
     timeout_seconds: float
-    merge_rules: bool = True
+    min_disagreements_for_threshold: int
+    redraft_after_judgments: int
 
 
 class TopicsConfig(BaseModel):

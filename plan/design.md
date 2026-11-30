@@ -132,15 +132,15 @@ Settled with the user on 2026-11-13:
 - A proposal is drafted **only when the session's code has at least one disagreement** (a
   highlight whose latest human judgment differs from its latest AI call at the code's
   threshold).
-- A **merge pass** (added 2026-11-16 at the user's request): when the drafted include or
+- *(Retired 2026-11-29, see below.)* A **merge pass** (added 2026-11-16 at the user's request): when the drafted include or
   exclude list has more than one rule, a second OpenAI call merges that list into one line,
   keeping every condition. A list with one rule is left alone. The second call counts toward
   the daily cap and is skipped if it would pass it; if it fails or returns a blank line, the
   unmerged list is kept. The original lists and the second call's prompt and tokens are in
   `ai_metadata.merge`. `drift.merge_rules: false` turns it off.
 
-Model, effort, cap, example limit, the OpenAI timeout (`timeout_seconds: 120`) and
-`merge_rules` come from the `drift:` block in `backend/config.yaml`.
+Model, effort, cap, example limit, the OpenAI timeout (`timeout_seconds: 120`), the threshold
+minimum and the redraft count come from the `drift:` block in `backend/config.yaml`.
 
 Behaviour added in the final fix round:
 
@@ -162,6 +162,60 @@ Known limitations:
 - Dismissing a proposal while the same disagreement remains means the next session end
   drafts again; only the daily token cap bounds this.
 - Every code's proposals are fetched on page load (one request per code).
+
+### Redesign for topic codebooks (settled with the user and built on 2026-11-29)
+
+Proposals under the current prompt were long lists of special cases: no proposal changed a
+definition, and each rule list ran to 6–8 conditions (the merge pass only joined them into one
+sentence). The terms below are defined in `GLOSSARY.md`.
+
+- **One change type per proposal**, named by the model before it edits: narrow, widen, reframe,
+  threshold only, or no change. The type limits the fields, and the server drops any field
+  outside it: narrow and widen set the definition and rules; reframe may also rename; threshold
+  only sets the threshold; no change sets nothing. The type is stored in `ai_metadata`, shown in
+  the panel and exported.
+- **Definition first.** The prompt asks for a full definition of 40–60 words, loosely in the
+  "Use for … This includes …" pattern. Nothing enforces the length, and the panel shows no word
+  count.
+- **Rules are a last resort:** at most 2 per list, each under about 25 words and covering a kind
+  of highlight. A rule never names another code. A proposal's list replaces the old one; the
+  panel shows removed rules struck through.
+- **No rationale.** `rationale` is saved as an empty string and not shown. A no-change answer
+  keeps a one-sentence reason.
+- **No change is stored** as a proposal with status `no_change` and its reason. It is redrafted
+  only after at least 5 new verdicts on the code since it was saved (the count of judged
+  highlights is stored in `ai_metadata`; `drift.redraft_after_judgments: 5`).
+- **Written for topic codebooks only.** The prompt says a highlight can belong to several topics,
+  so a topic is not narrowed only because another one fits, and it shows up to 20 of the topic's
+  `topic_report.labels`. A thematic version would change two lines: overlap with sibling codes
+  becomes something to avoid, and definitions need not follow the "Use for" pattern.
+- **"Test with Jev" stays on the highlights the researcher has judged**, because the verdict is
+  the baseline. After a test, an **outlier view** lists the still-wrong and newly-wrong
+  highlights separately (text, verdict, both probabilities) and counts the fixed and
+  still-agreeing ones, from the existing `proposal_score` rows.
+- **A threshold change needs at least 3 disagreements** (`drift.min_disagreements_for_threshold`).
+  Below that the prompt doesn't offer threshold only, and the server drops any threshold.
+- **An accepted test becomes the code's performance** (added 2026-11-29 at the user's request).
+  When a proposal with a finished Jev test is accepted exactly as tested (every proposed part, no
+  edits), the test's answers are written as AI `coding` rows (`run_id` null, `ai_metadata`
+  with `proposal_id` and `source: "proposal_test"`), so the code list's agreement and the review
+  use them. A partial or edited accept writes nothing, and the notice says so. A rollback writes
+  the test's current-question answers back, except where a newer call has arrived since.
+  Proposals accepted before this existed are caught up with `scripts/backfill_test_calls.py`,
+  under the same conditions, and only once.
+- **Model:** `drift.model: gpt-6.2-sol`, `reasoning_effort: low`. The daily token cap stays.
+- **The merge pass and `drift.merge_rules` are retired.** Old proposals keep `ai_metadata.merge`.
+- **Open idea, not in scope:** the model asks the researcher one question about the
+  disagreements before drafting.
+
+Prototype check (2026-11-29, `plan/prototypes/drift-prompt/`): the old and new prompts on
+`gpt-6.2-sol` (low effort), on Human relationships, Education, Information media and
+Conversation (3, 2, 1 and 26 disagreements). The old prompt still wrote 9–12 rules per code on
+the new model, so the length comes from the prompt, not the model. The new prompt wrote no rules
+for any code. It returned a 51–55 word definition for three codes and a threshold-only change
+for Information media, with about 120 output tokens per call instead of about 470. Two things to
+watch: the Human relationships draft was labelled narrow but also adds cases, and the
+threshold-only change (0.5 to 0.47) was fitted to a single disagreement.
 
 ## Milestones
 

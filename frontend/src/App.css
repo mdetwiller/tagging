@@ -528,6 +528,33 @@ select {
   margin: 4px 0;
 }
 
+.proposal-change-type {
+  margin: 4px 0;
+  font-weight: 600;
+}
+
+.outliers {
+  margin-top: 8px;
+}
+
+.outliers h4 {
+  margin: 8px 0 4px;
+}
+
+.outlier-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.outlier-list li {
+  margin-bottom: 6px;
+}
+
+.outlier-text {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
 button.link {
   border: none;
   background: none;

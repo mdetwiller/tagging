@@ -84,6 +84,7 @@ def test_accept_threshold_and_rules_changes_only_those(db, setup):
     assert body["status"] == "accepted" and body["decided_at"]
     assert body["applied"] == {
         "threshold": 0.7, "include": NEW_INCLUDE, "exclude": EXCLUDE, "edited": False, "revision_ids": [revision.id],
+        "test_calls_written": 0,
     }
 
 
@@ -262,8 +263,8 @@ def test_export_includes_proposals(db, setup):
     assert len(proposals) == 1
     p = proposals[0]
     assert set(p) == {
-        "id", "status", "base", "proposed", "applied", "rationale", "score_summary", "tokens", "created_at", "decided_at",
-        "model", "reasoning_effort", "input_tokens", "output_tokens", "disagreements", "session_judgments",
+        "id", "status", "base", "proposed", "applied", "rationale", "change_type", "score_summary", "tokens",
+        "created_at", "decided_at", "model", "reasoning_effort", "input_tokens", "output_tokens", "disagreements", "session_judgments",
     }
     assert (p["model"], p["reasoning_effort"], p["input_tokens"], p["output_tokens"]) == ("m-test", "low", 1000, 234)
     assert (p["disagreements"], p["session_judgments"]) == ([11, 12], 6)

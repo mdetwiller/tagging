@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import threading
@@ -12,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from ..config import get_config
 from ..db import CorticoSession, TaggingSession
-from ..models import Code, CodeRevision, DriftProposal, ProposalScore
+from ..models import Code, CodeRevision, Coding, DriftProposal, ProposalScore
 from ..models_cortico import Highlight
 from ..schemas import CodeEdit
 from . import judgments, marks, rules, search_run
@@ -22,31 +23,33 @@ from .jev import HttpJevClient, JevClient, JevError, build_keyed_request, parse_
 
 log = logging.getLogger(__name__)
 
-MAX_RULES = 8
+MAX_RULES = 8  # a researcher's own edit when accepting
+PROPOSAL_MAX_RULES = 2  # what a drafted proposal may set per list
+MAX_TOPIC_LABELS = 20
 ESTIMATED_OUTPUT_TOKENS = 1000
+
+CHANGE_TYPES = ("narrow", "widen", "reframe", "threshold_only", "no_change")
+# The fields each change type may set; anything else the model returns is dropped.
+CHANGE_FIELDS: dict[str, frozenset[str]] = {
+    "narrow": frozenset({"definition", "include", "exclude"}),
+    "widen": frozenset({"definition", "include", "exclude"}),
+    "reframe": frozenset({"name", "definition", "include", "exclude"}),
+    "threshold_only": frozenset({"threshold"}),
+    "no_change": frozenset(),
+}
 
 OUTPUT_SCHEMA: dict = {
     "type": "object",
     "properties": {
+        "change_type": {"type": "string", "enum": list(CHANGE_TYPES)},
         "name": {"type": ["string", "null"]},
         "definition": {"type": ["string", "null"]},
         "threshold": {"type": ["number", "null"]},
         "include": {"type": "array", "items": {"type": "string"}},
         "exclude": {"type": "array", "items": {"type": "string"}},
-        "rationale": {"type": "string"},
+        "reason": {"type": ["string", "null"]},
     },
-    "required": ["name", "definition", "threshold", "include", "exclude", "rationale"],
-    "additionalProperties": False,
-}
-
-
-MERGE_SCHEMA: dict = {
-    "type": "object",
-    "properties": {
-        "include": {"type": ["string", "null"]},
-        "exclude": {"type": ["string", "null"]},
-    },
-    "required": ["include", "exclude"],
+    "required": ["change_type", "name", "definition", "threshold", "include", "exclude", "reason"],
     "additionalProperties": False,
 }
 
@@ -170,24 +173,21 @@ def _judged_examples(db: Session, code: Code, disagreeing: list[int]) -> list[tu
 def build_prompt(
     db: Session, code: Code, db_c: Session | None = None, disagreeing: list[int] | None = None
 ) -> str:
-    """`disagreeing` is the code's disagreements() when the caller already has them."""
+    """`disagreeing` is the code's disagreements() when the caller already has them. Written for
+    topic codebooks, where one highlight may belong to several topics."""
     include, exclude = rules.current_rules(db, code.id)
-    parent = db.get(Code, code.parent_code_id) if code.parent_code_id else None
-    siblings = list(
+    others = list(
         db.scalars(
             select(Code)
-            .where(
-                Code.codebook_id == code.codebook_id,
-                Code.parent_code_id.is_(None) if code.parent_code_id is None else Code.parent_code_id == code.parent_code_id,
-                Code.status == "ACTIVE",
-                Code.id != code.id,
-            )
+            .where(Code.codebook_id == code.codebook_id, Code.status == "ACTIVE", Code.id != code.id)
             .order_by(Code.display_order, Code.id)
         )
     )
     if disagreeing is None:
         disagreeing = judgments.disagreements(db, code.id)
     examples = _judged_examples(db, code, disagreeing)
+    labels = _topic_labels(code)
+    threshold_allowed = len(disagreeing) >= get_config().drift.min_disagreements_for_threshold
 
     def load_texts(s: Session) -> dict[int, str]:
         ids = [h for h, _, _ in examples]
@@ -202,20 +202,45 @@ def build_prompt(
     def bullet(items: list[str]) -> str:
         return "\n".join(f"- {i}" for i in items) if items else "(none)"
 
+    types = [
+        "- narrow: the tagger says yes where the researcher says no, so fewer highlights should count.",
+        "- widen: the tagger says no where the researcher says yes, so more highlights should count.",
+        "- reframe: the topic is drawn around the wrong subject; rename it and redraw the definition.",
+    ]
+    if threshold_allowed:
+        types += [
+            "- threshold_only: the definition is right but the tagger's probabilities fall on the wrong side",
+            "  of the cutoff; change only the threshold (the probability, 0 to 1, at or above which a call is yes).",
+        ]
+    types += [
+        "- no_change: the disagreements are borderline or not the topic's fault; change nothing and give a",
+        "  one-sentence reason.",
+    ]
+    fields = "narrow and widen may set definition and rules; reframe may also set name; "
+    fields += "threshold_only sets only threshold; " if threshold_allowed else ""
+    fields += "no_change sets none."
+
     lines = [
-        "You maintain one code in a qualitative codebook. An AI tagger applies the code to highlights",
-        "from recorded community conversations; a researcher then accepts or rejects each call. Below are",
-        "the code, its neighbours, and highlights the researcher judged, with the tagger's probability.",
-        "Propose changes so the tagger's calls match the researcher's verdicts, especially on the",
-        "disagreements, without overlapping the neighbouring codes.",
+        "You maintain one topic in a topic codebook for recorded community conversations. A topic names",
+        "what people are talking about. An AI tagger applies the topic to highlights, and a researcher",
+        "gives a verdict on each one. The researcher's verdict is the standard for right and wrong.",
         "",
-        "Rules describe what the code includes or excludes in general terms, not specific highlights;",
-        "never quote or point to a highlight in a rule. Return include and exclude as the full new lists,",
-        f"at most {MAX_RULES} each; an empty list leaves that list's rules unchanged. Return null for name,",
-        "definition or threshold to leave it unchanged. The threshold is the probability (0 to 1) at or",
-        "above which the tagger's call counts as yes. Explain your reasoning briefly in rationale.",
+        "Read the disagreements below, decide what they show, and make one change of one type:",
+        *types,
         "",
-        "## Code",
+        "Change the definition first. Write the full new definition in 40 to 60 words, ideally in the",
+        "codebook's style (\"Use for ... This includes ...\"). Name subjects in general terms; never describe",
+        f"or quote a particular highlight. Rules are a last resort: at most {PROPOSAL_MAX_RULES} include and "
+        f"{PROPOSAL_MAX_RULES} exclude rules,",
+        "each under 25 words and each covering a kind of highlight, not a case. A rule never names another",
+        "topic. A highlight can belong to several topics, so don't narrow this topic only because another",
+        "topic also fits.",
+        "",
+        f"Fields: {fields} Return null for every field you leave unchanged; an empty list leaves that",
+        "list's rules unchanged, and a rules list you return replaces the current one. reason is null",
+        "unless change_type is no_change.",
+        "",
+        "## Topic",
         f"Name: {code.name}",
         f"Definition: {code.definition}",
         f"Threshold: {code.threshold}",
@@ -224,10 +249,11 @@ def build_prompt(
         "Exclude rules:",
         bullet(exclude),
         "",
-        "## Neighbours",
-        f"Parent: {parent.name if parent else '(none; this is a top-level code)'}",
-        "Siblings:",
-        bullet([f"{s.name}: {s.definition}" for s in siblings]),
+        "## Subjects this topic was built from",
+        ", ".join(labels) if labels else "(none)",
+        "",
+        "## Other topics in the codebook",
+        bullet([f"{o.name}: {o.definition}" for o in others]),
         "",
         f"## Judged highlights ({len(disagreeing)} disagreements listed first)",
     ]
@@ -240,14 +266,32 @@ def build_prompt(
     return "\n".join(lines)
 
 
+def _topic_labels(code: Code) -> list[str]:
+    """The read-pass labels a pipeline topic was merged from (none for other codes)."""
+    report = (code.x_source or {}).get("topic_report") if isinstance(code.x_source, dict) else None
+    labels = report.get("labels") if isinstance(report, dict) else None
+    if not isinstance(labels, list):
+        return []
+    return [str(label) for label in labels if isinstance(label, str) and label.strip()][:MAX_TOPIC_LABELS]
+
+
 def _clean_rules(value: Any) -> list[str] | None:
     if not isinstance(value, list):
         return None
-    return [s.strip() for s in value if isinstance(s, str) and s.strip()][:MAX_RULES]
+    return [s.strip() for s in value if isinstance(s, str) and s.strip()][:PROPOSAL_MAX_RULES]
 
 
-def _validate(db: Session, code: Code, base: dict, output: dict) -> dict:
-    """Only the fields that pass validation and differ from `base`."""
+def _validate(db: Session, code: Code, base: dict, output: dict, n_disagreements: int) -> tuple[str | None, dict]:
+    """The change type (None when the model gave none it may use) and only the fields that the
+    type allows, pass validation and differ from `base`. A threshold change needs at least
+    drift.min_disagreements_for_threshold disagreements."""
+    change_type = output.get("change_type")
+    if change_type not in CHANGE_TYPES:
+        return None, {}
+    allowed = set(CHANGE_FIELDS[change_type])
+    if n_disagreements < get_config().drift.min_disagreements_for_threshold:
+        allowed.discard("threshold")
+    output = {k: v for k, v in output.items() if k in allowed}
     proposed: dict = {}
 
     name = output.get("name")
@@ -280,67 +324,7 @@ def _validate(db: Session, code: Code, base: dict, output: dict) -> dict:
         cleaned = _clean_rules(output.get(field))
         if cleaned and cleaned != base[field]:
             proposed[field] = cleaned
-    return proposed
-
-
-def _lists_to_merge(proposed: dict) -> dict[str, list[str]]:
-    return {f: proposed[f] for f in ("include", "exclude") if len(proposed.get(f) or []) > 1}
-
-
-def build_merge_prompt(code: Code, lists: dict[str, list[str]]) -> str:
-    def block(field: str) -> list[str]:
-        items = lists.get(field)
-        if not items:
-            return [f"{field.capitalize()} rules: (none; return null)"]
-        return [f"{field.capitalize()} rules:"] + [f"- {r}" for r in items]
-
-    return "\n".join(
-        [
-            f'These are proposed rules for the qualitative code "{code.name}" ({code.definition}).',
-            "Merge the include rules into one sentence, and the exclude rules into one sentence.",
-            "Keep every condition each rule states; don't add, drop, narrow or broaden any of them.",
-            "Return null for a list marked (none).",
-            "",
-            *block("include"),
-            "",
-            *block("exclude"),
-        ]
-    )
-
-
-def _merge_rules(
-    db: Session, code: Code, base: dict, proposed: dict, client: DriftClient, spent: int, now: datetime | None
-) -> tuple[dict, dict | None, int, int]:
-    """Second pass: each proposed rules list with more than one rule becomes one line. Returns the
-    proposed dict, the merge record for ai_metadata (None when no pass ran), and its tokens. On any
-    failure, or if the pass would pass the daily cap, the lists stay unmerged."""
-    lists = _lists_to_merge(proposed)
-    if not lists or not get_config().drift.merge_rules:
-        return proposed, None, 0, 0
-    prompt = build_merge_prompt(code, lists)
-    record: dict = {"prompt": prompt, "unmerged": lists}
-    if today_tokens(db, now) + spent + estimate_tokens(prompt) > get_config().drift.daily_token_cap:
-        record["skipped"] = "Daily drift token limit reached"
-        return proposed, record, 0, 0
-    try:
-        output, used_in, used_out = client.propose(prompt, MERGE_SCHEMA)
-    except Exception as exc:  # noqa: BLE001  the unmerged proposal is still usable
-        used_in = int(getattr(exc, "input_tokens", 0) or 0)
-        used_out = int(getattr(exc, "output_tokens", 0) or 0)
-        record.update(error=f"{type(exc).__name__}: {exc}", input_tokens=used_in, output_tokens=used_out)
-        return proposed, record, used_in, used_out
-    record.update(input_tokens=int(used_in), output_tokens=int(used_out))
-    merged = dict(proposed)
-    for field in lists:
-        line = output.get(field) if isinstance(output, dict) else None
-        if not (isinstance(line, str) and line.strip()):
-            record.setdefault("kept_unmerged", []).append(field)
-            continue
-        if [line.strip()] == base[field]:
-            merged.pop(field)
-        else:
-            merged[field] = [line.strip()]
-    return merged, record, int(used_in), int(used_out)
+    return change_type, proposed
 
 
 def _suggested(db: Session, code_id: int) -> DriftProposal | None:
@@ -350,6 +334,23 @@ def _suggested(db: Session, code_id: int) -> DriftProposal | None:
         .order_by(DriftProposal.id.desc())
         .limit(1)
     ).first()
+
+
+def _waiting_no_change(db: Session, code_id: int, judged_count: int) -> DriftProposal | None:
+    """The code's newest drafted answer when it is a no-change answer and fewer than
+    drift.redraft_after_judgments verdicts have been added since; otherwise None."""
+    newest = db.scalars(
+        select(DriftProposal)
+        .where(DriftProposal.code_id == code_id, DriftProposal.status != "failed")
+        .order_by(DriftProposal.id.desc())
+        .limit(1)
+    ).first()
+    if newest is None or newest.status != "no_change":
+        return None
+    saved = (newest.ai_metadata or {}).get("judged_count")
+    if not isinstance(saved, int) or judged_count >= saved + get_config().drift.redraft_after_judgments:
+        return None
+    return newest
 
 
 def draft(
@@ -372,13 +373,20 @@ def draft(
         return None
 
     config = get_config().drift
+    judged_count = len(_judged(db, code_id))
+    answered = _waiting_no_change(db, code_id, judged_count)
+    if answered is not None:
+        return answered
     prompt = build_prompt(db, code, disagreeing=disagreeing)
     if today_tokens(db, now) + estimate_tokens(prompt) > config.daily_token_cap:
         raise TokenCapReached("Daily drift token limit reached")
 
     created_at = (now or datetime.now()).astimezone(timezone.utc)
     base = _base(db, code)
-    metadata = {"model": config.model, "reasoning_effort": config.reasoning_effort, "prompt": prompt}
+    metadata = {
+        "model": config.model, "reasoning_effort": config.reasoning_effort, "prompt": prompt,
+        "judged_count": judged_count,
+    }
     proposal = DriftProposal(
         code_id=code_id, base=base, disagreements=disagreeing, session_judgments=session_judgments,
         created_at=created_at,
@@ -399,19 +407,18 @@ def draft(
         db.refresh(proposal)
         raise DraftFailed(proposal, str(exc)) from exc
 
-    proposed = _validate(db, code, base, output if isinstance(output, dict) else {})
-    proposed, merge, merge_in, merge_out = _merge_rules(
-        db, code, base, proposed, client, int(input_tokens) + int(output_tokens), now
-    )
-    rationale = output.get("rationale") if isinstance(output, dict) else None
+    output = output if isinstance(output, dict) else {}
+    change_type, proposed = _validate(db, code, base, output, len(disagreeing))
+    reason = output.get("reason")
     proposal.status = "suggested" if proposed else "no_change"
     proposal.proposed = proposed
-    proposal.rationale = rationale.strip() if isinstance(rationale, str) else ""
-    total_in, total_out = int(input_tokens) + merge_in, int(output_tokens) + merge_out
-    proposal.tokens = total_in + total_out
-    proposal.ai_metadata = {**metadata, "input_tokens": total_in, "output_tokens": total_out}
-    if merge is not None:
-        proposal.ai_metadata["merge"] = merge
+    # Only a no-change answer keeps its reason; a suggested change carries no rationale.
+    proposal.rationale = reason.strip() if not proposed and isinstance(reason, str) else ""
+    proposal.tokens = int(input_tokens) + int(output_tokens)
+    proposal.ai_metadata = {
+        **metadata, "input_tokens": int(input_tokens), "output_tokens": int(output_tokens),
+        "change_type": change_type if proposed else "no_change",
+    }
     db.add(proposal)
     db.commit()
     db.refresh(proposal)
@@ -441,6 +448,7 @@ def serialize_proposal(db: Session, p: DriftProposal) -> dict:
         "proposed": p.proposed,
         "applied": p.applied,
         "rationale": p.rationale,
+        "change_type": (p.ai_metadata or {}).get("change_type"),
         "disagreements": p.disagreements,
         "session_judgments": p.session_judgments,
         "ai_metadata": p.ai_metadata,
@@ -605,6 +613,41 @@ def score_proposal(db_c: Session, db_t: Session, proposal_id: int, client: JevCl
         raise
 
 
+def outliers(db_c: Session, db_t: Session, proposal_id: int) -> dict:
+    """The proposal's last Jev test per judged highlight, sorted into still wrong (disagreed
+    before and after), newly wrong (agreed before, disagrees after), and counts of fixed and
+    agreeing highlights. "Before" uses the threshold in `base`, "after" the proposed one."""
+    proposal = get_proposal(db_t, proposal_id)
+    before_t = float(proposal.base.get("threshold", 0.5))
+    after_t = float((proposal.proposed or {}).get("threshold", before_t))
+    rows = db_t.scalars(
+        select(ProposalScore).where(ProposalScore.proposal_id == proposal_id).order_by(ProposalScore.id)
+    )
+    latest = {row.highlight_id: row for row in rows}
+    texts = dict(
+        db_c.execute(select(Highlight.id, Highlight.text).where(Highlight.id.in_(list(latest)))).all()
+    ) if latest else {}
+    result: dict = {"still_wrong": [], "newly_wrong": [], "fixed": 0, "agreeing": 0, "unscored": 0}
+    for hid in sorted(latest):
+        row = latest[hid]
+        if row.current_p is None or row.proposed_p is None:
+            result["unscored"] += 1
+            continue
+        yes = row.human == "applied"
+        agreed_before = (row.current_p >= before_t) == yes
+        agrees_after = (row.proposed_p >= after_t) == yes
+        if agrees_after:
+            result["agreeing" if agreed_before else "fixed"] += 1
+            continue
+        result["still_wrong" if not agreed_before else "newly_wrong"].append(
+            {
+                "highlight_id": hid, "text": texts.get(hid, ""), "human": row.human,
+                "current_p": row.current_p, "proposed_p": row.proposed_p,
+            }
+        )
+    return result
+
+
 def start_score(proposal_id: int) -> None:
     """Marks a suggested proposal's score running and runs it on a daemon thread with its own
     sessions. Raises ProposalNotFound, or ScoreConflict when the proposal is not suggested, its
@@ -750,6 +793,100 @@ def _apply(db: Session, code_id: int, values: dict, rules_source: str, proposal_
     )
 
 
+def _proposed_parts(proposed: dict) -> set[str]:
+    return {part for part, fields in PART_FIELDS.items() if any(f in proposed for f in fields)}
+
+
+def _write_test_calls(db: Session, proposal: DriftProposal, code: Code, column: str, only_if_latest: bool = False) -> int:
+    """Writes the proposal's last Jev test answers (`column` is "proposed_p" or "current_p") as
+    AI coding rows for the code, so agreement and the review read them as the latest calls. With
+    only_if_latest, a highlight is skipped unless its latest AI row was written by this
+    proposal (a newer run's call wins). Returns the number of rows written."""
+    latest_scores: dict[int, ProposalScore] = {
+        row.highlight_id: row
+        for row in db.scalars(
+            select(ProposalScore).where(ProposalScore.proposal_id == proposal.id).order_by(ProposalScore.id)
+        )
+    }
+    answers = {h: getattr(row, column) for h, row in latest_scores.items() if getattr(row, column) is not None}
+    if only_if_latest and answers:
+        latest = judgments.latest_by_pair(db, [code.id], list(answers))
+        ai_ids = {latest[(code.id, h)].ai_id: h for h in answers if (code.id, h) in latest}
+        ours = {
+            ai_ids[row_id]
+            for row_id, meta in db.execute(select(Coding.id, Coding.ai_metadata).where(Coding.id.in_(list(ai_ids))))
+            if (meta or {}).get("proposal_id") == proposal.id
+        }
+        answers = {h: p for h, p in answers.items() if h in ours}
+    if not answers:
+        return 0
+    conversations = dict(
+        db.execute(
+            select(Coding.highlight_id, Coding.conversation_id).where(
+                Coding.code_id == code.id, Coding.highlight_id.in_(list(answers))
+            )
+        ).all()
+    )
+    judged = list(_judged(db, code.id))
+    needed = set(judged) | set(marks.starred_ids(db, code.id))
+    with CorticoSession() as db_c:
+        texts = dict(db_c.execute(select(Highlight.id, Highlight.text).where(Highlight.id.in_(list(needed)))).all())
+    instructions = search_run.code_instructions(db, code, texts)
+    metadata = {
+        "model": get_config().jev.model,
+        "run_id": None,
+        "question_instructions_hash": hashlib.sha256(instructions.encode()).hexdigest(),
+        "proposal_id": proposal.id,
+        "source": "proposal_test",
+        "answer": "proposed" if column == "proposed_p" else "current",
+    }
+    written = 0
+    for hid, p in sorted(answers.items()):
+        if hid not in conversations:
+            continue
+        db.add(
+            Coding(
+                code_id=code.id, highlight_id=hid, conversation_id=conversations[hid], is_ai_generated=True,
+                ai_probability=p, status="suggested", created_by=get_config().user_id, ai_metadata=metadata,
+            )
+        )
+        written += 1
+    return written
+
+
+def backfill_test_calls(db: Session, proposal_id: int, dry_run: bool = False) -> int:
+    """For a proposal accepted before accepts wrote test calls: writes its Jev test's answers as
+    the code's latest AI calls, as accept() now does. Refused (DecisionConflict) unless the
+    proposal was accepted unedited with every proposed part, its test finished, nothing was
+    written for it yet, and the code still has the values it applied. Returns the rows written
+    (or that would be, with dry_run)."""
+    with search_run._start_lock:
+        proposal = get_proposal(db, proposal_id)
+        applied = dict(proposal.applied or {})
+        if proposal.status != "accepted":
+            raise DecisionConflict(f"Proposal {proposal_id} is {proposal.status}, not accepted.")
+        if "test_calls_written" in applied:
+            raise DecisionConflict(f"Proposal {proposal_id} already had its test calls handled when accepted.")
+        if proposal.score_status != "done":
+            raise DecisionConflict(f"Proposal {proposal_id} has no finished Jev test.")
+        if applied.get("edited"):
+            raise DecisionConflict(f"Proposal {proposal_id} was edited when accepted, so the test doesn't match the code.")
+        proposed = dict(proposal.proposed or {})
+        if not all(f in applied for f in proposed):
+            raise DecisionConflict(f"Proposal {proposal_id} was only partly accepted, so the test doesn't match the code.")
+        code = db.get(Code, proposal.code_id)
+        current = _base(db, code)
+        if any(current[f] != applied[f] for f in CODE_FIELDS + RULE_FIELDS if f in applied):
+            raise DecisionConflict(f"Code {code.id} has changed since proposal {proposal_id} was accepted.")
+        written = _write_test_calls(db, proposal, code, "proposed_p")
+        if dry_run:
+            db.rollback()
+            return written
+        proposal.applied = {**applied, "test_calls_written": written}
+        db.commit()
+        return written
+
+
 def accept(db: Session, proposal_id: int, parts: list[str], values: dict | None = None) -> DriftProposal:
     """Applies the accepted parts of a suggested proposal, with the researcher's `values`
     winning over `proposed`. Everything is checked before anything is written."""
@@ -791,8 +928,13 @@ def accept(db: Session, proposal_id: int, parts: list[str], values: dict | None 
         edited = any(final[f] != proposed.get(f, current[f]) for f in values)
 
         revision_ids = _apply(db, code.id, final, "proposal", proposal.id)
+        # The test's answers become the latest calls only when the code now reads exactly as tested.
+        tested_as_applied = (
+            proposal.score_status == "done" and not edited and set(parts) == _proposed_parts(proposed)
+        )
+        written = _write_test_calls(db, proposal, code, "proposed_p") if tested_as_applied else 0
         proposal.status = "accepted"
-        proposal.applied = {**final, "edited": edited, "revision_ids": revision_ids}
+        proposal.applied = {**final, "edited": edited, "revision_ids": revision_ids, "test_calls_written": written}
         proposal.decided_at = datetime.now(timezone.utc)
         db.commit()
         db.refresh(proposal)
@@ -854,8 +996,13 @@ def rollback(db: Session, proposal_id: int) -> DriftProposal:
             raise DecisionConflict(f"Another active code is now named {restore['name']!r}; field 'name' cannot be restored.")
 
         revision_ids = _apply(db, code.id, restore, "rollback", proposal.id)
+        restored = (
+            _write_test_calls(db, proposal, code, "current_p", only_if_latest=True)
+            if applied.get("test_calls_written")
+            else 0
+        )
         proposal.status = "rolled_back"
-        proposal.applied = {**applied, "rollback_revision_ids": revision_ids}
+        proposal.applied = {**applied, "rollback_revision_ids": revision_ids, "rollback_calls_written": restored}
         proposal.decided_at = datetime.now(timezone.utc)
         db.commit()
         db.refresh(proposal)

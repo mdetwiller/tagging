@@ -203,6 +203,8 @@ export interface CodeValues {
 
 export type ProposalStatus = "suggested" | "accepted" | "dismissed" | "rolled_back" | "no_change" | "failed";
 export type ScoreStatus = "none" | "running" | "done" | "failed";
+/** The one kind of boundary move a drafted proposal makes. */
+export type ChangeType = "narrow" | "widen" | "reframe" | "threshold_only" | "no_change";
 /** `rules` covers both the include and the exclude list. */
 export type ProposalPart = "name" | "definition" | "threshold" | "rules";
 
@@ -221,6 +223,10 @@ export interface ProposalApplied extends Partial<CodeValues> {
   edited?: boolean;
   revision_ids?: number[];
   rollback_revision_ids?: number[];
+  /** AI calls written from the Jev test on accept (0 when the accept differs from what was tested). */
+  test_calls_written?: number;
+  /** The test's current-question answers written back on rollback. */
+  rollback_calls_written?: number;
 }
 
 export interface ProposalAIMetadata {
@@ -229,6 +235,10 @@ export interface ProposalAIMetadata {
   prompt: string;
   input_tokens: number;
   output_tokens: number;
+  /** Set on a drafted proposal (missing on ones drafted before change types). */
+  change_type?: ChangeType;
+  /** Judged highlights for the code when drafted; a no-change answer waits for more. */
+  judged_count?: number;
   /** Set on a failed draft. */
   error?: string;
 }
@@ -244,7 +254,11 @@ export interface Proposal {
   /** Only the fields that change. */
   proposed: Partial<CodeValues>;
   applied: ProposalApplied | null;
+  /** A no-change answer's one-sentence reason; empty for a suggested change. Older proposals
+   * may carry a longer rationale. */
   rationale: string;
+  /** Null for proposals drafted before change types. */
+  change_type: ChangeType | null;
   /** Highlight ids whose latest human and AI calls differed when drafted. */
   disagreements: number[];
   session_judgments: number;
@@ -266,6 +280,27 @@ export type DriftResult = Proposal | { status: "no_disagreement" };
 export interface DriftSpend {
   today_tokens: number;
   cap_tokens: number;
+}
+
+/** One judged highlight that still disagrees with the researcher under a proposal. */
+export interface ProposalOutlier {
+  highlight_id: number;
+  text: string;
+  human: "applied" | "not_applied";
+  current_p: number;
+  proposed_p: number;
+}
+
+/** GET /proposals/{id}/outliers: the last Jev test, sorted into groups. */
+export interface ProposalOutliers {
+  /** Disagreed before and still disagrees. */
+  still_wrong: ProposalOutlier[];
+  /** Agreed before, disagrees under the proposal. */
+  newly_wrong: ProposalOutlier[];
+  fixed: number;
+  agreeing: number;
+  /** Highlights missing an answer in the test. */
+  unscored: number;
 }
 
 /** POST /proposals/{id}/score (202). */
