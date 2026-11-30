@@ -2,8 +2,11 @@ import { useEffect, useState } from "react";
 import { api, errorDetail, errorStatus } from "../lib/api";
 import type {
   Agreement,
+  ChangeType,
   CodeValues,
   Proposal,
+  ProposalOutlier,
+  ProposalOutliers,
   ProposalPart,
   ProposalScoreSummary,
   ProposalStatus,
@@ -13,7 +16,7 @@ import type {
 /** The drift check started when a review session ended, kept by App per code. */
 export type DriftState =
   | { kind: "drafting" }
-  | { kind: "no_change" }
+  | { kind: "no_change"; reason: string }
   | { kind: "error"; message: string };
 
 interface Props {
@@ -39,6 +42,14 @@ const STATUS_LABELS: Record<ProposalStatus, string> = {
   rolled_back: "rolled back",
   no_change: "no change",
   failed: "failed",
+};
+
+const CHANGE_LABELS: Record<ChangeType, string> = {
+  narrow: "Narrow: fewer highlights count",
+  widen: "Widen: more highlights count",
+  reframe: "Reframe: redrawn on a different distinction",
+  threshold_only: "Threshold only",
+  no_change: "No change",
 };
 
 function partsOf(p: Proposal): ProposalPart[] {
@@ -109,12 +120,13 @@ function parseLines(text: string): string[] {
     .filter((l) => l !== "");
 }
 
-function RuleList({ rules }: { rules: string[] }) {
+/** `replacedBy`, when given, is the proposed list: current rules not in it are struck through. */
+function RuleList({ rules, replacedBy }: { rules: string[]; replacedBy?: string[] }) {
   if (rules.length === 0) return <p className="muted">(none)</p>;
   return (
     <ul className="rule-list">
       {rules.map((r, i) => (
-        <li key={i}>{r}</li>
+        <li key={i}>{replacedBy && !replacedBy.includes(r) ? <del title="Removed by this proposal">{r}</del> : r}</li>
       ))}
     </ul>
   );
@@ -129,7 +141,11 @@ export default function ProposalPanel({ proposals, drift, onUpdated, onRefresh, 
   return (
     <>
       {drift?.kind === "drafting" && <p className="muted">Checking this code for drift…</p>}
-      {drift?.kind === "no_change" && <p className="muted">The drift check proposed no change to this code.</p>}
+      {drift?.kind === "no_change" && (
+        <p className="muted">
+          The drift check proposed no change to this code{drift.reason ? `: ${drift.reason}` : "."}
+        </p>
+      )}
       {drift?.kind === "error" && <p className="error">Drift check: {drift.message}</p>}
       {notice && <p className="ok">{notice}</p>}
       {suggested && (
@@ -277,15 +293,18 @@ function SuggestedProposal({ proposal, onUpdated, onRefresh, onDecided, onNotice
         values.include = parseLines(include);
         values.exclude = parseLines(exclude);
       }
-      await api.acceptProposal(proposal.id, {
+      const accepted = await api.acceptProposal(proposal.id, {
         parts: chosen,
         ...(Object.keys(values).length > 0 ? { values } : {}),
       });
-      onNotice(
-        chosen.includes("name") || chosen.includes("definition")
-          ? "Proposal accepted. The code's query needs a new embedding before Find more works for it."
-          : "Proposal accepted."
-      );
+      const written = accepted.applied?.test_calls_written ?? 0;
+      const notes = ["Proposal accepted."];
+      if (written > 0) notes.push(`Agreement now uses the Jev test's ${written} answers.`);
+      else if (proposal.score_status === "done")
+        notes.push("Agreement still uses the earlier calls, because what you accepted differs from what was tested.");
+      if (chosen.includes("name") || chosen.includes("definition"))
+        notes.push("The code's query needs a new embedding before Find more works for it.");
+      onNotice(notes.join(" "));
       await onDecided();
     });
 
@@ -298,7 +317,11 @@ function SuggestedProposal({ proposal, onUpdated, onRefresh, onDecided, onNotice
   return (
     <section className="panel proposal">
       <h3>Drift proposal</h3>
-      <p className="proposal-rationale">{proposal.rationale || "(no rationale given)"}</p>
+      {proposal.change_type ? (
+        <p className="proposal-change-type">{CHANGE_LABELS[proposal.change_type]}</p>
+      ) : (
+        proposal.rationale && <p className="proposal-rationale">{proposal.rationale}</p>
+      )}
       <p className="muted">
         <button className="link" onClick={() => onShowDisagreements(proposal.disagreements)} disabled={n === 0}>
           Based on {n} disagreement{n === 1 ? "" : "s"}
@@ -352,9 +375,9 @@ function SuggestedProposal({ proposal, onUpdated, onRefresh, onDecided, onNotice
               current={
                 <>
                   <strong>Include</strong>
-                  <RuleList rules={base.include} />
+                  <RuleList rules={base.include} replacedBy={proposed.include} />
                   <strong>Exclude</strong>
-                  <RuleList rules={base.exclude} />
+                  <RuleList rules={base.exclude} replacedBy={proposed.exclude} />
                 </>
               }
             >
@@ -396,6 +419,7 @@ function SuggestedProposal({ proposal, onUpdated, onRefresh, onDecided, onNotice
       </div>
       {error && <p className="error">{error}</p>}
       {proposal.score_status !== "none" && <ScoreTable status={proposal.score_status} summary={summary ?? {}} />}
+      {proposal.score_status === "done" && <Outliers proposalId={proposal.id} />}
     </section>
   );
 }
@@ -465,6 +489,74 @@ function ScoreTable({ status, summary }: { status: ScoreStatus; summary: Proposa
   );
 }
 
+function formatVerdict(human: ProposalOutlier["human"]): string {
+  return human === "applied" ? "you: applies" : "you: does not apply";
+}
+
+function OutlierList({ title, items }: { title: string; items: ProposalOutlier[] }) {
+  return (
+    <>
+      <h4>
+        {title} ({items.length})
+      </h4>
+      {items.length === 0 ? (
+        <p className="muted">None.</p>
+      ) : (
+        <ul className="outlier-list">
+          {items.map((o) => (
+            <li key={o.highlight_id}>
+              <p className="outlier-text">{o.text}</p>
+              <p className="muted">
+                {formatVerdict(o.human)} · current {formatPercent(o.current_p)} · proposed {formatPercent(o.proposed_p)}
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+/** After a finished Jev test: the highlights the proposal still gets wrong, on request. */
+function Outliers({ proposalId }: { proposalId: number }) {
+  const [outliers, setOutliers] = useState<ProposalOutliers | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  function load() {
+    setLoading(true);
+    setError(null);
+    api
+      .proposalOutliers(proposalId)
+      .then(setOutliers, (err) => setError(errorDetail(err)))
+      .finally(() => setLoading(false));
+  }
+
+  if (!outliers) {
+    return (
+      <div className="outliers">
+        <button className="link" onClick={load} disabled={loading}>
+          {loading ? "Loading outliers…" : "Show outliers"}
+        </button>
+        {error && <p className="error">{error}</p>}
+      </div>
+    );
+  }
+  return (
+    <div className="outliers">
+      <OutlierList title="Newly wrong" items={outliers.newly_wrong} />
+      <OutlierList title="Still wrong" items={outliers.still_wrong} />
+      <p className="muted">
+        {outliers.fixed} fixed · {outliers.agreeing} agreeing throughout
+        {outliers.unscored > 0 ? ` · ${outliers.unscored} without an answer` : ""}
+      </p>
+      <button className="link" onClick={() => setOutliers(null)}>
+        Hide outliers
+      </button>
+    </div>
+  );
+}
+
 interface HistoryItemProps {
   proposal: Proposal;
   canRollBack: boolean;
@@ -476,7 +568,8 @@ function HistoryItem({ proposal, canRollBack, onDecided, onNotice }: HistoryItem
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const firstLine = proposal.rationale.split("\n")[0] || proposal.ai_metadata?.error || "";
+  const label = proposal.change_type && proposal.change_type !== "no_change" ? CHANGE_LABELS[proposal.change_type] : "";
+  const firstLine = label || proposal.rationale.split("\n")[0] || proposal.ai_metadata?.error || "";
 
   async function rollBack() {
     setBusy(true);

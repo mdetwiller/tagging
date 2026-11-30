@@ -17,6 +17,7 @@ import type {
   JudgmentRequest,
   NewCode,
   Proposal,
+  ProposalOutliers,
   ReviewData,
   RunOverview,
   RunStarted,
@@ -139,6 +140,8 @@ export const api = {
   /** "Test with Jev": starts scoring in the background; poll `proposal(id)`. */
   scoreProposal: (id: number) => request<ScoreStarted>(`/proposals/${id}/score`, { method: "POST" }),
   proposal: (id: number) => request<Proposal>(`/proposals/${id}`),
+  /** After "Test with Jev": the judged highlights still wrong and newly wrong. */
+  proposalOutliers: (id: number) => request<ProposalOutliers>(`/proposals/${id}/outliers`),
   acceptProposal: (id: number, body: AcceptProposalRequest) =>
     request<Proposal>(`/proposals/${id}/accept`, { method: "POST", body: JSON.stringify(body) }),
   dismissProposal: (id: number) => request<Proposal>(`/proposals/${id}/dismiss`, { method: "POST" }),

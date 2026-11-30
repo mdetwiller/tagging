@@ -167,6 +167,145 @@ def test_summary_matches_hand_computed_stats(db, setup):
     assert _codings(db) == before_count
 
 
+def test_outliers_sort_the_last_test_into_groups(db, setup):
+    """Before at 0.5, after at 0.7 (see CUR, NEW): highlights 1 and 6 agreed before and disagree
+    after; 2, 4 and 7 are fixed; 0, 3 and 5 agree throughout."""
+    _run_score(db, setup, FakeJev(_score_fn(setup)))
+    hids, texts = setup["hids"], setup["texts"]
+    with CorticoSession() as db_c:
+        out = drift.outliers(db_c, db, setup["proposal"])
+    assert out["still_wrong"] == []
+    assert [o["highlight_id"] for o in out["newly_wrong"]] == sorted([hids[1], hids[6]])
+    first = next(o for o in out["newly_wrong"] if o["highlight_id"] == hids[1])
+    assert first == {
+        "highlight_id": hids[1], "text": texts[hids[1]], "human": "applied", "current_p": CUR[1], "proposed_p": NEW[1],
+    }
+    assert (out["fixed"], out["agreeing"], out["unscored"]) == (3, 3, 0)
+
+    # A second test replaces the first: highlight 2 now stays below 0.7, so it is still wrong.
+    score = _score_fn(setup)
+    _run_score(db, setup, FakeJev(lambda h, key: 0.3 if h == hids[2] else score(h, key)))
+    with TestClient(app) as c:
+        res = c.get(f"/proposals/{setup['proposal']}/outliers")
+    assert res.status_code == 200
+    body = res.json()
+    assert [o["highlight_id"] for o in body["still_wrong"]] == [hids[2]]
+    assert (body["fixed"], body["agreeing"]) == (2, 3)
+    with TestClient(app) as c:
+        assert c.get("/proposals/999999999/outliers").status_code == 404
+
+
+def _ai_rows(db, setup) -> list[Coding]:
+    return db.scalars(
+        select(Coding).where(Coding.code_id == setup["code"], Coding.is_ai_generated.is_(True)).order_by(Coding.id)
+    ).all()
+
+
+def test_accepting_a_tested_proposal_makes_its_answers_the_latest_calls(db, setup):
+    p = _run_score(db, setup, FakeJev(_score_fn(setup)))
+    after = p.score_summary["after"]
+    accepted = drift.accept(db, setup["proposal"], ["threshold", "rules"])
+    assert accepted.applied["test_calls_written"] == 8
+
+    db.expire_all()
+    assert judgments.agreement(db, setup["code"]) == after
+    rows = _ai_rows(db, setup)[-8:]
+    assert [r.ai_probability for r in sorted(rows, key=lambda r: setup["hids"].index(r.highlight_id))] == NEW
+    for r in rows:
+        assert (r.status, r.run_id, r.created_by) == ("suggested", None, get_config().user_id)
+        meta = r.ai_metadata
+        assert meta["model"] == get_config().jev.model and meta["run_id"] is None
+        assert meta["proposal_id"] == setup["proposal"] and len(meta["question_instructions_hash"]) == 64
+
+    # Rolling back restores the test's answers under the current question.
+    drift.rollback(db, setup["proposal"])
+    db.expire_all()
+    assert judgments.agreement(db, setup["code"]) == p.score_summary["before"]
+    assert len(_ai_rows(db, setup)) == 1 + 8 + 8  # highlight 8's sample call, the accept, the rollback
+
+
+@pytest.mark.parametrize(
+    "parts, values",
+    [(["threshold"], None), (["threshold", "rules"], {"threshold": 0.65})],
+    ids=["partial", "edited"],
+)
+def test_accepting_differently_from_the_test_writes_no_calls(db, setup, parts, values):
+    _run_score(db, setup, FakeJev(_score_fn(setup)))
+    before = len(_ai_rows(db, setup))
+    accepted = drift.accept(db, setup["proposal"], parts, values)
+    assert accepted.applied["test_calls_written"] == 0
+    assert len(_ai_rows(db, setup)) == before
+
+
+def test_accepting_an_untested_proposal_writes_no_calls(db, setup):
+    accepted = drift.accept(db, setup["proposal"], ["threshold", "rules"])
+    assert accepted.applied["test_calls_written"] == 0
+    assert len(_ai_rows(db, setup)) == 1
+
+
+def test_rollback_keeps_calls_made_after_the_accept(db, setup, highlights):
+    _run_score(db, setup, FakeJev(_score_fn(setup)))
+    drift.accept(db, setup["proposal"], ["threshold", "rules"])
+    # A later run answers highlight 0 again; the rollback must not overwrite that newer call.
+    db.add(
+        Coding(
+            code_id=setup["code"], highlight_id=setup["hids"][0], conversation_id=highlights[0][1],
+            is_ai_generated=True, ai_probability=0.11, status="suggested", created_by=get_config().user_id,
+        )
+    )
+    db.commit()
+    drift.rollback(db, setup["proposal"])
+    db.expire_all()
+    latest = judgments.latest_by_pair(db, [setup["code"]], [setup["hids"][0]])[(setup["code"], setup["hids"][0])]
+    assert latest.ai_probability == 0.11
+
+
+def _accept_as_before_the_change(db, setup, monkeypatch, parts=("threshold", "rules"), values=None) -> None:
+    """Accepts the way the code did before accepts wrote test calls: no rows, no count."""
+    with monkeypatch.context() as m:
+        m.setattr(drift, "_write_test_calls", lambda *a, **k: 0)
+        drift.accept(db, setup["proposal"], list(parts), values)
+    p = db.get(DriftProposal, setup["proposal"])
+    applied = dict(p.applied)
+    applied.pop("test_calls_written")
+    p.applied = applied
+    db.commit()
+
+
+def test_backfill_writes_an_earlier_accepts_test_calls_once(db, setup, monkeypatch):
+    p = _run_score(db, setup, FakeJev(_score_fn(setup)))
+    _accept_as_before_the_change(db, setup, monkeypatch)
+    before_rows = len(_ai_rows(db, setup))
+
+    assert drift.backfill_test_calls(db, setup["proposal"], dry_run=True) == 8
+    assert len(_ai_rows(db, setup)) == before_rows
+
+    assert drift.backfill_test_calls(db, setup["proposal"]) == 8
+    db.expire_all()
+    assert judgments.agreement(db, setup["code"]) == p.score_summary["after"]
+    assert db.get(DriftProposal, setup["proposal"]).applied["test_calls_written"] == 8
+
+    with pytest.raises(drift.DecisionConflict, match="already"):
+        drift.backfill_test_calls(db, setup["proposal"])
+
+
+def test_backfill_refuses_an_edited_or_changed_accept(db, setup, monkeypatch):
+    _run_score(db, setup, FakeJev(_score_fn(setup)))
+    _accept_as_before_the_change(db, setup, monkeypatch, values={"threshold": 0.65})
+    with pytest.raises(drift.DecisionConflict, match="edited"):
+        drift.backfill_test_calls(db, setup["proposal"])
+
+
+def test_backfill_refuses_when_the_code_changed_since(db, setup, monkeypatch):
+    _run_score(db, setup, FakeJev(_score_fn(setup)))
+    _accept_as_before_the_change(db, setup, monkeypatch)
+    code = db.get(Code, setup["code"])
+    code.threshold = 0.6
+    db.commit()
+    with pytest.raises(drift.DecisionConflict, match="changed"):
+        drift.backfill_test_calls(db, setup["proposal"])
+
+
 def test_after_uses_current_threshold_without_proposed_one(db, setup):
     p = db.get(DriftProposal, setup["proposal"])
     p.proposed = {"include": [PROPOSED_RULE]}
