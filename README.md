@@ -173,3 +173,31 @@ scored. Each OpenAI call times out after `drift.timeout_seconds` (120).
 When the drafted include or exclude rules have more than one line, a second OpenAI call merges
 each list into a single line before the proposal is shown (`drift.merge_rules`, on by
 default). If that call fails, you see the unmerged rules instead.
+
+## Topic codebook pipeline
+
+`backend/scripts/suggest_topics.py` suggests a topic codebook: 10 to 20 broad, descriptive
+topics (what people talk about), from which a thematic codebook is derived later.
+
+1. A read pass sends every snapshot highlight (except facilitator-marked ones) to
+   `topics.read_model` in batches, each with the speaker turn just before and after it, and
+   no project or speaker names. The model gives each highlight 1 to 3 topic labels taken
+   from the highlight only.
+2. A merge pass has `topics.merge_model` group the labels into topics, in stages when there
+   are more than `topics.merge_chunk_labels`. Labels that only restate a guide question are
+   dropped. The run stops if the result is outside `min_topics`..`max_topics`.
+3. Each topic gets its highlights, per-project counts and 3 example highlights (one per
+   conversation), which become its exemplars on import.
+
+```
+cd backend
+.venv/bin/python scripts/suggest_topics.py --write-questions questions.txt   # edit the guide questions
+.venv/bin/python scripts/suggest_topics.py --dry-run --questions questions.txt
+.venv/bin/python scripts/suggest_topics.py --probe                           # paid, tiny
+.venv/bin/python scripts/suggest_topics.py --questions questions.txt         # paid, full run
+```
+
+Output goes to `data/topics/<run-id>/` (`labels.json`, `merge.json`, `run.json`,
+`topic_codebook.json`). Import `topic_codebook.json` through the setup panel's upload. It
+becomes the current codebook, so export the thematic codebook first. Review topics in the
+code list (keep, edit or retire) and tune them with sample and find-more runs like any code.

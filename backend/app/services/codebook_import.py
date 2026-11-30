@@ -15,6 +15,10 @@ class ImportResult(TypedDict):
     warnings: list[str]
 
 
+TOPICS_KIND = "topics"
+TOPIC_SOURCE = "topic_pipeline"
+
+
 class CodebookFormatError(ValueError):
     """The uploaded file is not a Codestormer reconciled codebook."""
 
@@ -40,7 +44,9 @@ def _validate(data: Any) -> list[dict]:
     return codes
 
 
-def _x_source(code: dict) -> dict:
+def _x_source(code: dict, topics: bool) -> dict:
+    if topics:
+        return {"ai_metadata": code.get("ai_metadata"), "topic_report": code.get("topic_report")}
     # merged_from holds whole copies of the merged codes; keep only their names.
     return {
         "source": code.get("source"),
@@ -59,6 +65,7 @@ def _add_code(
     parent_id: int | None,
     order: int,
     warnings: list[str],
+    source: str = "codestormer",
 ) -> tuple[Code, int]:
     definition = code.get("definition") or ""
     if not definition.strip():
@@ -70,8 +77,8 @@ def _add_code(
         definition=definition,
         display_order=order,
         origin_id=str(code["id"]),
-        source="codestormer",
-        x_source=_x_source(code),
+        source=source,
+        x_source=_x_source(code, source == TOPIC_SOURCE),
         query_stale=True,
     )
     db.add(row)
@@ -94,7 +101,7 @@ def _add_code(
                     snippet_id=turn.get("snippet_id"),
                     conversation_id=turn.get("conversation_id", entry.get("conversation_id")),
                     text=text,
-                    source="codestormer",
+                    source=source,
                 )
             )
             exemplar_count += 1
@@ -102,11 +109,15 @@ def _add_code(
 
 
 def import_reconciled(db: Session, data: dict, source_file: str) -> ImportResult:
-    """Import a Codestormer reconciled codebook as a new codebook. Raises CodebookFormatError."""
+    """Import a Codestormer reconciled codebook, or a topic codebook from
+    scripts/suggest_topics.py (top-level kind "topics"), as a new codebook.
+    Raises CodebookFormatError."""
     codes = _validate(data)
     warnings: list[str] = []
+    source = TOPIC_SOURCE if data.get("kind") == TOPICS_KIND else "codestormer"
+    label = "Topic codebook" if source == TOPIC_SOURCE else "Codestormer reconciled codebook"
     codebook = Codebook(
-        name=f"Codestormer reconciled codebook ({data.get('last_saved') or 'undated'})",
+        name=f"{label} ({data.get('last_saved') or 'undated'})",
         source_file=source_file,
         source_last_saved=data.get("last_saved"),
     )
@@ -116,11 +127,11 @@ def import_reconciled(db: Session, data: dict, source_file: str) -> ImportResult
     parents = children = exemplars = 0
     try:
         for p_order, parent in enumerate(codes):
-            parent_row, n = _add_code(db, codebook.id, parent, None, p_order, warnings)
+            parent_row, n = _add_code(db, codebook.id, parent, None, p_order, warnings, source)
             parents += 1
             exemplars += n
             for c_order, child in enumerate(parent.get("children") or []):
-                _, n = _add_code(db, codebook.id, child, parent_row.id, c_order, warnings)
+                _, n = _add_code(db, codebook.id, child, parent_row.id, c_order, warnings, source)
                 children += 1
                 exemplars += n
                 if child.get("children"):

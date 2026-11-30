@@ -77,6 +77,31 @@ class DriftConfig(BaseModel):
     merge_rules: bool = True
 
 
+class TopicsConfig(BaseModel):
+    read_model: str
+    read_reasoning_effort: str | None = None
+    merge_model: str
+    merge_reasoning_effort: str | None = None  # None leaves the API default
+    batch_size: int
+    concurrency: int
+    highlight_max_words: int
+    context_max_words: int
+    max_labels_per_highlight: int
+    merge_chunk_labels: int
+    min_topics: int
+    max_topics: int
+    examples_per_topic: int
+    turn_tolerance_seconds: float
+    timeout_seconds: float
+    dir: str
+
+    @property
+    def dir_abspath(self) -> Path:
+        path = _resolve(self.dir)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+
 class Config(BaseModel):
     user_id: int
     cortico_db_path: str
@@ -85,6 +110,7 @@ class Config(BaseModel):
     jev: JevConfig
     embeddings: EmbeddingConfig
     drift: DriftConfig
+    topics: TopicsConfig
 
     @property
     def cortico_db_abspath(self) -> Path:
@@ -116,6 +142,8 @@ def get_config() -> Config:
         raw = yaml.safe_load(f)
     if os.environ.get("TAGGING_DB_PATH"):
         raw["tagging_db_path"] = os.environ["TAGGING_DB_PATH"]
+    if os.environ.get("TAGGING_TOPICS_DIR"):
+        raw["topics"]["dir"] = os.environ["TAGGING_TOPICS_DIR"]
     if os.environ.get("TAGGING_EMBEDDINGS_DIR"):
         raw["embeddings"]["dir"] = os.environ["TAGGING_EMBEDDINGS_DIR"]
     return Config.model_validate(raw)

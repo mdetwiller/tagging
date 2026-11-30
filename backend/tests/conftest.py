@@ -12,6 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("TAGGING_DB_PATH", os.path.join(tempfile.mkdtemp(), "test_tagging.db"))
 # Same for embedding vectors, so pytest never writes into data/embeddings.
 os.environ.setdefault("TAGGING_EMBEDDINGS_DIR", os.path.join(tempfile.mkdtemp(), "embeddings"))
+# And for topic pipeline runs and their read cache.
+os.environ.setdefault("TAGGING_TOPICS_DIR", os.path.join(tempfile.mkdtemp(), "topics"))
 
 import pytest  # noqa: E402
 

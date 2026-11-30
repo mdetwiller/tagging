@@ -12,7 +12,7 @@ probability per code, and lets the researcher accept, reject and apply codes in 
 per-code agreement and a JSON export. The stack is FastAPI + SQLAlchemy (`backend/`) and
 React 19 + Vite + TypeScript (`frontend/`). Source data is `../acp_pipeline_snapshot.db`
 (read-only); everything the app writes goes to `db/tagging.db` and `data/embeddings/`.
-Milestones 1 and 2 (drift proposals), highlight marks (facilitator turns, stars) and codebook versions are merged to `main`.
+Milestones 1 and 2 (drift proposals), highlight marks (facilitator turns, stars) and codebook versions are merged to `main`. The topic codebook pipeline (`scripts/suggest_topics.py`, `services/topics.py`) suggests a flat topic codebook (what people talk about) that a thematic codebook is later derived from.
 
 ## 2. Development commands
 
@@ -23,7 +23,7 @@ Milestones 1 and 2 (drift proposals), highlight marks (facilitator turns, stars)
 | Run backend | `cd backend && .venv/bin/uvicorn app.main:app --port 8010` (no `--reload`; `GET /health` returns `{"ok":true}`) |
 | Stop backend | `lsof -ti tcp:8010 \| xargs kill` (stop by port, because `--reload` workers orphan and don't show as uvicorn) |
 | Run frontend | `cd frontend && npm run dev`, then open http://localhost:5176 |
-| Test | `cd backend && .venv/bin/python -m pytest -q` (221 tests, about 5 s) |
+| Test | `cd backend && .venv/bin/python -m pytest -q` (234 tests, about 18 s) |
 | Typecheck | `cd frontend && npx tsc -b --noEmit` |
 | Lint | `cd frontend && npm run lint` (oxlint; exits 0 with no warnings) |
 | Build | `cd frontend && npm run build` |
@@ -31,7 +31,7 @@ Milestones 1 and 2 (drift proposals), highlight marks (facilitator turns, stars)
 - **Ports are fixed:** backend 8010, frontend 5176 (`strictPort`), because CORS allows only `http://localhost:5176` and `frontend/src/lib/api.ts` hard-codes `BASE = "http://localhost:8010"`.
 - **Never use ports 8000/5173** (Notes in the Margin) **or 5174/5175** (Codestormer), because those apps run beside this one and hold the user's data.
 - **Tests never call the network** and need no real keys. Jev and OpenAI are faked. They do read the real snapshot, read-only.
-- **The tests' databases:** `tests/conftest.py` sets `TAGGING_DB_PATH` and `TAGGING_EMBEDDINGS_DIR` to temp paths with `setdefault`. Never export either in your shell pointing at the real `db/tagging.db` or `data/embeddings/`, because tests would write into them.
+- **The tests' databases:** `tests/conftest.py` sets `TAGGING_DB_PATH`, `TAGGING_EMBEDDINGS_DIR` and `TAGGING_TOPICS_DIR` to temp paths with `setdefault`. Never export any of them in your shell pointing at the real `db/tagging.db`, `data/embeddings/` or `data/topics/`, because tests would write into them.
 - **Gaps:** there is no backend lint or typecheck and no frontend tests.
 
 ## 3. Rules
@@ -59,6 +59,7 @@ Milestones 1 and 2 (drift proposals), highlight marks (facilitator turns, stars)
 | `POST /runs` (Jev) | One request per highlight, each asking about every active code (about 4.4k input tokens with 57 codes). With no `code_id` it is a sample run: `search.sample_size` (200) random highlights, about 0.9M input tokens. With `code_id` it is a find-more run for that code: up to 200 requests (one took 168 requests and 736,054 tokens). No TypeSafe price is recorded. | Ask the user before starting a live run. |
 | `POST /codes/{id}/drift` (OpenAI) | One `drift.model` call per proposal, plus a second call that merges each multi-rule include or exclude list into one line (`drift.merge_rules`; skipped if it would pass the cap), drafted only when the code has a disagreement and no open `suggested` proposal. Refused with 409 when today's (local day) proposal tokens plus the estimate (prompt chars / 4 + 1,000) exceed `drift.daily_token_cap`. | Ask the user before triggering a live draft. Tests use a fake client; never construct `OpenAIDriftClient` in a test. |
 | `POST /proposals/{id}/score` (Jev, "Test with Jev") | One request per highlight whose latest human judgment for the proposal's code is applied or not_applied, each with two questions (`cur`, `new`), or only `cur` when the proposal changes just the threshold. Writes `proposal_score` rows, never `coding`. Only a `suggested` proposal of an active code (409 otherwise). | Ask the user before starting a live score. |
+| `scripts/suggest_topics.py` (OpenAI) | A read pass of `topics.batch_size` highlights per `topics.read_model` call (122 calls, about 1.55M input tokens for all 4,847 highlights), then one or more `topics.merge_model` calls. Read-pass labels are cached in `data/topics/read_cache/<prompt hash>.jsonl`, so a re-run with the same questions and settings only repeats the merge. `--dry-run` and `--write-questions` make no calls; `--probe` makes one tiny call per model. | Ask the user before `--probe` or a live run. Tests use `FakeClient`; never construct `OpenAITopicsClient` in a test. |
 
 - Renaming a code or editing its definition marks its query stale; a find-more run for it returns 409 until it is re-embedded. A sample run needs no embeddings.
 - A run's kind is `summary["kind"]` (`"sample"` or `"find_more"`), written when the row is created; a sample run is one whose kind is `"sample"` (it has no scope code). Older all-codes runs (no scope code, no kind) are not samples; their `run_highlight` rows count as find-more rows. A code's current sample is the newest sample run that is not running and has at least one answered highlight for that code; the review and the code list both use it, and a running sample shows only in the run status. (`judgments.current_samples`). Sample runs write no `run_highlight` rows: their highlights are the AI `coding` rows with that `run_id`. Both kinds share `_Judging` in `services/search_run.py`; keep the request, failure and write rules there.
@@ -69,6 +70,7 @@ Milestones 1 and 2 (drift proposals), highlight marks (facilitator turns, stars)
 
 - Import reads Codestormer's reconciled JSON (`{version, last_saved, codes:[...]}` with `children`), never the Cortico export, because only the reconciled file carries exemplar text. A Cortico-shaped file (codes with `parent_id`) is rejected with a message.
 - Each code's exemplars come from that code's own `exemplars` list. Never read exemplars from `merged_from`; it holds whole copies of merged codes, and only their names are kept (in `x_source`).
+- A file with top-level `"kind": "topics"` (written by `scripts/suggest_topics.py`) imports as a topic codebook: flat codes with `source = "topic_pipeline"` and `x_source = {ai_metadata, topic_report}`. Codestormer files are unaffected. Topics are reviewed (kept, edited, retired) in the existing code list, like any code.
 - Re-importing creates a new codebook. Older codebooks stay `ACTIVE`; the current one is the newest by id. Judgments don't carry over, so the setup panel asks for an in-page confirm when the current codebook has any (`human_judgments` from `GET /codebooks/current`), and the export lists older codebooks' coding counts in `x_tagging.earlier_codebooks`.
 
 ## 6. Pointers
