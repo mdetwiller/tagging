@@ -308,7 +308,7 @@ function CodeRow({
         )}
         {bulk && (
           <span className={`badge badge-${bulk.state}`} title="Bulk tagging state">
-            {bulk.state}
+            {bulk.state === "stale" ? "out of date" : bulk.state}
           </span>
         )}
         {bulk?.complete && <span className="badge badge-complete">Complete</span>}

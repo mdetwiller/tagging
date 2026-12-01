@@ -120,7 +120,13 @@ export default function ReviewPane({
   const [justMarked, setJustMarked] = useState<Map<number, JustMarked>>(new Map());
   const [bulk, setBulk] = useState<BulkState | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
+  // The spot-check and the bulk run it was drawn from; it is dropped once that run is no longer current.
   const [spotCheck, setSpotCheck] = useState<SpotCheck | null>(null);
+  const [spotCheckRunId, setSpotCheckRunId] = useState<number | null>(null);
+  if (spotCheck !== null && bulk !== null && (bulk.state === "stale" || bulk.run?.id !== spotCheckRunId)) {
+    setSpotCheck(null);
+    setSpotCheckRunId(null);
+  }
   const [showCorrections, setShowCorrections] = useState(correctionsSeq > 0);
   const [seenCorrectionsSeq, setSeenCorrectionsSeq] = useState(correctionsSeq);
   if (correctionsSeq !== seenCorrectionsSeq) {
@@ -274,7 +280,10 @@ export default function ReviewPane({
   }
 
   async function loadSpotCheck() {
-    setSpotCheck(await api.spotCheck(codeId));
+    const runId = bulk?.run?.id ?? null;
+    const drawn = await api.spotCheck(codeId);
+    setSpotCheck(drawn);
+    setSpotCheckRunId(runId);
   }
 
   async function bulkChanged() {
@@ -342,7 +351,12 @@ export default function ReviewPane({
     justMarked,
     onToggle: toggle,
     onJudged: afterChange,
-    onRefresh: () => afterChange(null),
+    onUnstarred: async (highlightId: number) => {
+      const unstar = (rows: Row[]) =>
+        rows.map((r) => (r.highlight_id === highlightId ? { ...r, starred: false } : r));
+      setSpotCheck((prev) => prev && { above: unstar(prev.above), below: unstar(prev.below) });
+      await afterChange(null);
+    },
     onFacilitator: markFacilitator,
     onUndoFacilitator: unmarkFacilitator,
   };
@@ -557,7 +571,7 @@ interface RowListProps {
   onToggle: (id: number) => void;
   onToggleAll: (rows: Row[], on: boolean) => void;
   onJudged: (judged: Judged) => Promise<void>;
-  onRefresh: () => Promise<void>;
+  onUnstarred: (highlightId: number) => Promise<void>;
   onFacilitator: (row: Row, section: Section, index: number) => Promise<void>;
   onUndoFacilitator: (highlightId: number) => Promise<void>;
 }
@@ -668,7 +682,7 @@ interface HighlightRowProps {
   flagged: Set<number>;
   onToggle: (id: number) => void;
   onJudged: (judged: Judged) => Promise<void>;
-  onRefresh: () => Promise<void>;
+  onUnstarred: (highlightId: number) => Promise<void>;
   onFacilitator: () => Promise<void>;
 }
 
@@ -680,7 +694,7 @@ function HighlightRow({
   flagged,
   onToggle,
   onJudged,
-  onRefresh,
+  onUnstarred,
   onFacilitator,
 }: HighlightRowProps) {
   const [expanded, setExpanded] = useState(false);
@@ -707,7 +721,7 @@ function HighlightRow({
     setError(null);
     try {
       await api.star(codeId, row.highlight_id, !row.starred);
-      if (row.starred) await onRefresh();
+      if (row.starred) await onUnstarred(row.highlight_id);
       else await onJudged({ codeId, highlightIds: [row.highlight_id], applied: true, starred: true });
     } catch (err) {
       setError(errorDetail(err));

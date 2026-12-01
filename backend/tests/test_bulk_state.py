@@ -366,6 +366,10 @@ def test_bulk_corrections_route(client, db, codes, highlights):  # noqa: F811
     rows = client.get(f"/codes/{a}/bulk/corrections").json()["rows"]
     assert [r["highlight_id"] for r in rows] == [highlights[0][0]]
     assert rows[0]["human"] == "not_applied"
+    # A correction judged later comes first, though its highlight id is higher.
+    judgments.judge(db, a, [highlights[1][0]], applied=False)
+    rows = client.get(f"/codes/{a}/bulk/corrections").json()["rows"]
+    assert [r["highlight_id"] for r in rows] == [highlights[1][0], highlights[0][0]]
     assert client.post(f"/codes/{a}/flag/dismiss").status_code == 200
     assert client.get(f"/codes/{a}/bulk/corrections").json() == {"rows": []}
     assert client.get("/codes/999999/bulk/corrections").status_code == 404
