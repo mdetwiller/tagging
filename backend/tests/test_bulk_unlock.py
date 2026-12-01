@@ -184,10 +184,44 @@ def test_streak_counts_only_after_last_change(db, code, highlights):
     db.add(CodeRules(code_id=code, include=["x"], exclude=[], source="user", created_at=_later()))
     db.commit()
     assert bulk_unlock.last_change_at(db, code) is not None
-    assert bulk_unlock.last_refinement_at(db, code) is None
     status = bulk_unlock.unlock_status(db, code)
     assert status["streak"] == 0
     assert status["unlocked"] is False
+
+
+def test_user_rules_edit_is_a_refinement(db, code, highlights):
+    db.add(CodeRules(code_id=code, include=["x"], exclude=[], source="user", created_at=_earlier()))
+    db.commit()
+    assert bulk_unlock.last_refinement_at(db, code) is not None
+    _verdicts(db, code, highlights, [(True, False)] * 5)
+    status = bulk_unlock.unlock_status(db, code)
+    assert status["path"] == "refinement"
+    assert status["judged_since_refinement"] == 5
+
+
+@pytest.mark.parametrize("source", ["proposal", "rollback"])
+def test_proposal_rules_row_alone_is_not_a_refinement(db, code, highlights, source):
+    db.add(CodeRules(code_id=code, include=["x"], exclude=[], source=source, created_at=_earlier()))
+    db.commit()
+    _verdicts(db, code, highlights, [(True, False)] * 5)
+    assert bulk_unlock.last_change_at(db, code) is not None
+    assert bulk_unlock.last_refinement_at(db, code) is None
+    status = bulk_unlock.unlock_status(db, code)
+    assert status["judged_since_refinement"] == 0
+    assert status["unlocked"] is False
+
+
+def test_highlight_judged_twice_counts_once_at_its_newest_verdict(db, code, highlights):
+    _revision(db, code, "definition", _earlier())
+    _verdicts(db, code, highlights[1:5], [(True, True)] * 4)
+    _ai(db, code, highlights[0], 0.9)
+    judgments.judge(db, code, [highlights[0][0]], False)
+    judgments.judge(db, code, [highlights[0][0]], True)
+    status = bulk_unlock.unlock_status(db, code)
+    assert status["judged_since_refinement"] == 5
+    assert status["streak"] == 5
+    assert status["agreement"]["n"] == 5
+    assert status["agreement"]["percent_match"] == pytest.approx(1.0)
 
 
 def test_agreement_warning_below_config(db, code, highlights):

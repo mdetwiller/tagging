@@ -29,14 +29,18 @@ def _last_boundary_revision_at(db: Session, code_id: int) -> datetime | None:
 
 
 def last_refinement_at(db: Session, code_id: int) -> datetime | None:
-    """The newest name or definition revision, or decision (accept, dismiss, rollback) on a
-    drift proposal. A no_change answer and a threshold edit are not refinements."""
+    """The newest name or definition revision, rules row the researcher wrote (source "user"),
+    or decision (accept, dismiss, rollback) on a drift proposal. A no_change answer, a threshold
+    edit and a rules row written by a proposal or rollback are not refinements on their own."""
     decided = db.scalar(
         select(func.max(DriftProposal.decided_at)).where(
             DriftProposal.code_id == code_id, DriftProposal.status.in_(REFINING_PROPOSAL_STATUSES)
         )
     )
-    return _newest(_last_boundary_revision_at(db, code_id), decided)
+    user_rules = db.scalar(
+        select(func.max(CodeRules.created_at)).where(CodeRules.code_id == code_id, CodeRules.source == "user")
+    )
+    return _newest(_last_boundary_revision_at(db, code_id), decided, user_rules)
 
 
 def last_change_at(db: Session, code_id: int) -> datetime | None:
@@ -98,7 +102,8 @@ def unlock_status(db: Session, code_id: int) -> dict:
         streak += 1
 
     window = since_refinement if refined_at is not None else since_change
-    agreement = agreement_stats((human, ai_yes(hid)) for hid, human, _ in window if ai_yes(hid) is not None)
+    calls = ((human, ai_yes(hid)) for hid, human, _ in window)
+    agreement = agreement_stats((human, call) for human, call in calls if call is not None)
 
     if len(since_refinement) >= bulk.judgments_after_refinement:
         path = "refinement"
