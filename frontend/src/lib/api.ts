@@ -23,6 +23,7 @@ import type {
   Proposal,
   ProposalOutliers,
   ReviewData,
+  Row,
   RunOverview,
   RunStarted,
   RunStatus,
@@ -127,6 +128,8 @@ export const api = {
   bulkOverview: () => request<BulkOverview>("/bulk/overview"),
   bulkHighlights: (codeId: number, page: number) =>
     request<BulkHighlightsPage>(`/codes/${codeId}/bulk/highlights?page=${page}`),
+  /** The code's corrections as review rows, newest verdict first. */
+  bulkCorrections: (codeId: number) => request<{ rows: Row[] }>(`/codes/${codeId}/bulk/corrections`),
   spotCheck: (codeId: number) => request<SpotCheck>(`/codes/${codeId}/bulk/spot_check`),
   /** Leave `spotCheckIds` empty when no spot-check was done. */
   markComplete: (codeId: number, note: string | null, spotCheckIds: number[]) =>

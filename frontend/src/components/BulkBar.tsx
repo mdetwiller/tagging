@@ -35,6 +35,7 @@ export default function BulkBar({ codeId, selectedIds, activeCodes, onDone, onCl
     run(() => api.judge({ code_id: targetCodeId, highlight_ids: selectedIds, applied }), {
       codeId: targetCodeId,
       highlightIds: selectedIds,
+      applied,
     });
   const setStatus = (status: HighlightReviewStatus) =>
     run(() => api.setHighlightStatus(selectedIds, status), null);

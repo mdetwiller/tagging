@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, errorDetail } from "../lib/api";
-import type { Agreement, BulkOverview, Codebook, CodeEdit, CodeOut, RunCodeProgress, RunOverview, RunStatus } from "../lib/types";
+import type { Agreement, BulkOverview, BulkOverviewEntry, Codebook, CodeEdit, CodeOut, RunCodeProgress, RunOverview, RunStatus } from "../lib/types";
 import FamilyNote from "./FamilyNote";
 
 interface Props {
@@ -21,6 +21,31 @@ interface Props {
   proposalCodeIds: Set<number>;
   /** Each active code's bulk state, from GET /bulk/overview; null until it loads. */
   bulkOverview: BulkOverview | null;
+  /** The corrections flag was clicked: open the code's review with its corrections listed. */
+  onOpenCorrections: (codeId: number) => void;
+}
+
+const HIDE_COMPLETE_KEY = "tagging.hideComplete";
+
+function readHideComplete(): boolean {
+  try {
+    return localStorage.getItem(HIDE_COMPLETE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeHideComplete(on: boolean): void {
+  try {
+    localStorage.setItem(HIDE_COMPLETE_KEY, on ? "1" : "0");
+  } catch {
+    // Storage may be blocked; the toggle still works for this page load.
+  }
+}
+
+/** Complete codes after the rest, keeping each group's order. */
+function completeLast(codes: CodeOut[], isComplete: (id: number) => boolean): CodeOut[] {
+  return [...codes.filter((c) => !isComplete(c.id)), ...codes.filter((c) => isComplete(c.id))];
 }
 
 function allCodes(codes: CodeOut[]): CodeOut[] {
@@ -50,7 +75,10 @@ export default function CodeList({
   noteFlags,
   onNoteSaved,
   proposalCodeIds,
+  bulkOverview,
+  onOpenCorrections,
 }: Props) {
+  const [hideComplete, setHideComplete] = useState(readHideComplete);
   const [agreements, setAgreements] = useState<Record<number, Agreement>>({});
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
   const [notesOpen, setNotesOpen] = useState<Set<number>>(new Set());
@@ -83,7 +111,16 @@ export default function CodeList({
       findMore: findMoreNewer ? findMore.summary?.codes?.[key] : undefined,
     };
   }
+  const isComplete = (id: number) => bulkOverview?.[String(id)]?.complete === true;
   const parents = codebook.codes;
+  const shownParents = completeLast(parents, isComplete)
+    .map((p) => ({ ...p, children: completeLast(p.children, isComplete).filter((c) => !hideComplete || !isComplete(c.id)) }))
+    .filter((p) => !hideComplete || !isComplete(p.id) || p.children.length > 0);
+
+  function toggleHideComplete(on: boolean) {
+    setHideComplete(on);
+    writeHideComplete(on);
+  }
 
   function toggleNotes(id: number) {
     setNotesMounted((prev) => (prev.has(id) ? prev : new Set([...prev, id])));
@@ -111,6 +148,8 @@ export default function CodeList({
     agreement: agreements[code.id],
     selected: code.id === selectedCodeId,
     hasProposal: proposalCodeIds.has(code.id),
+    bulk: bulkOverview?.[String(code.id)],
+    onOpenCorrections,
     onSelect,
     onEdited,
   });
@@ -119,8 +158,12 @@ export default function CodeList({
     <section className="panel codes">
       <h2>{codebook.name}</h2>
       <NewCodeForm parentId={null} label="+ code" onAdded={onEdited} />
+      <label className="hide-complete">
+        <input type="checkbox" checked={hideComplete} onChange={(e) => toggleHideComplete(e.target.checked)} /> Hide
+        complete
+      </label>
       <ul className="code-tree">
-        {parents.map((parent) => (
+        {shownParents.map((parent) => (
           <li key={parent.id}>
             <div className="parent-line">
               <button
@@ -180,13 +223,26 @@ interface RowProps {
   agreement: Agreement | undefined;
   selected: boolean;
   hasProposal: boolean;
+  bulk: BulkOverviewEntry | undefined;
+  onOpenCorrections: (codeId: number) => void;
   onSelect: (id: number) => void;
   onEdited: () => Promise<void>;
 }
 
 const TOP_LEVEL = "top";
 
-function CodeRow({ code, parents, progress, agreement, selected, hasProposal, onSelect, onEdited }: RowProps) {
+function CodeRow({
+  code,
+  parents,
+  progress,
+  agreement,
+  selected,
+  hasProposal,
+  bulk,
+  onOpenCorrections,
+  onSelect,
+  onEdited,
+}: RowProps) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(code.name);
   const [definition, setDefinition] = useState(code.definition);
@@ -249,6 +305,21 @@ function CodeRow({ code, parents, progress, agreement, selected, hasProposal, on
           <span className="proposal-marker" title="Has a drift proposal to review">
             proposal
           </span>
+        )}
+        {bulk && (
+          <span className={`badge badge-${bulk.state}`} title="Bulk tagging state">
+            {bulk.state}
+          </span>
+        )}
+        {bulk?.complete && <span className="badge badge-complete">Complete</span>}
+        {bulk && bulk.corrections > 0 && (
+          <button
+            className={`corrections-flag${bulk.warn ? " warn" : ""}`}
+            onClick={() => onOpenCorrections(code.id)}
+            title="Verdicts that overturned Jev's call; click to list them"
+          >
+            ⚑ {bulk.corrections} corrections since bulk run
+          </button>
         )}
         <span className="stats">
           {progress.sample && (

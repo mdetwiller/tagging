@@ -30,6 +30,8 @@ export default function App() {
   const { run, error: runError, start: startRun, startBulk, resume: resumeBulk } = useRun(onRunFinished);
   const [overview, setOverview] = useState<RunOverview | null>(null);
   const [bulkOverview, setBulkOverview] = useState<BulkOverview | null>(null);
+  // The code whose corrections list the code list's flag asked for, numbered per click.
+  const [correctionsOpen, setCorrectionsOpen] = useState<{ codeId: number; seq: number } | null>(null);
   const [judgmentsChanged, setJudgmentsChanged] = useState(0);
   const onJudgmentsChanged = useCallback(() => setJudgmentsChanged((n) => n + 1), []);
   const [noteFlags, setNoteFlags] = useState<Record<number, boolean>>({});
@@ -131,8 +133,33 @@ export default function App() {
 
   useEffect(() => {
     api.runsOverview().then(setOverview, (err) => setLoadError(errorDetail(err)));
-    api.bulkOverview().then(setBulkOverview, (err) => setLoadError(errorDetail(err)));
   }, [runsFinished]);
+
+  // Only the newest overview request may set it, so a slow older response can't overwrite it.
+  const bulkOverviewRequest = useRef(0);
+  const refreshBulkOverview = useCallback(() => {
+    const request = ++bulkOverviewRequest.current;
+    api.bulkOverview().then(
+      (o) => {
+        if (request === bulkOverviewRequest.current) setBulkOverview(o);
+      },
+      (err) => setLoadError(errorDetail(err))
+    );
+  }, []);
+
+  // Runs, verdicts (corrections) and edits (stale, reopened) all change it.
+  useEffect(() => {
+    refreshBulkOverview();
+  }, [refreshBulkOverview, runsFinished, judgmentsChanged, codebook]);
+
+  const selectCode = useCallback((codeId: number) => {
+    setSelectedCodeId(codeId);
+    setCorrectionsOpen(null);
+  }, []);
+  const openCorrections = useCallback((codeId: number) => {
+    setSelectedCodeId(codeId);
+    setCorrectionsOpen((prev) => ({ codeId, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
 
   useEffect(() => {
     refreshSpend();
@@ -249,13 +276,14 @@ export default function App() {
             run={run}
             overview={overview}
             selectedCodeId={selectedCodeId}
-            onSelect={setSelectedCodeId}
+            onSelect={selectCode}
             onEdited={refreshAll}
             agreementKey={runsFinished + judgmentsChanged}
             noteFlags={noteFlags}
             onNoteSaved={onNoteSaved}
             proposalCodeIds={proposalCodeIds}
             bulkOverview={bulkOverview}
+            onOpenCorrections={openCorrections}
           />
         )}
       </aside>
@@ -280,6 +308,8 @@ export default function App() {
             onProposalUpdated={onProposalUpdated}
             onProposalsRefresh={refreshProposals}
             onProposalDecided={onProposalDecided}
+            onBulkChanged={refreshBulkOverview}
+            correctionsSeq={correctionsOpen?.codeId === selected.id ? correctionsOpen.seq : 0}
           />
         ) : (
           <p className="placeholder">Select a code</p>

@@ -312,3 +312,17 @@ def spot_check(db_t: Session, db_c: Session, code_id: int, rng: random.Random) -
     picked = above + below
     row = row_builder(db_t, db_c, code, latest, picked, {h: "bulk" for h in picked}, facilitator_at)
     return {"above": [row(h) for h in above], "below": [row(h) for h in below]}
+
+
+def bulk_corrections(db_t: Session, db_c: Session, code_id: int) -> dict:
+    """{rows}: the code's corrections (see corrections()) as review rows, newest verdict first."""
+    code = _code(db_t, code_id)
+    verdicts = _verdicts(db_t, [code_id])
+    ids = _corrections(
+        code, search_run.current_bulk_run(db_t, code_id), _completion_times(db_t, code_id),
+        verdicts, marks.facilitator_ids(db_t),
+    )
+    ids.sort(key=lambda h: -verdicts[(code_id, h)].human_id)
+    latest = latest_by_pair(db_t, [code_id])
+    row = row_builder(db_t, db_c, code, latest, ids, {}, marks.facilitator_marked_at(db_t))
+    return {"rows": [row(h) for h in ids]}

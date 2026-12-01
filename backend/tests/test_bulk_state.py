@@ -357,3 +357,15 @@ def test_routes_404_and_state(client, db, codes, highlights):  # noqa: F811
     body = client.get(f"/codes/{a}/bulk").json()
     assert body["state"] == "done"
     assert body["review_counts"]["ai_applied"] == 1
+
+
+def test_bulk_corrections_route(client, db, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    _bulk_with(db, a, highlights, [0.9, 0.9])
+    judgments.judge(db, a, [highlights[0][0]], applied=False)
+    rows = client.get(f"/codes/{a}/bulk/corrections").json()["rows"]
+    assert [r["highlight_id"] for r in rows] == [highlights[0][0]]
+    assert rows[0]["human"] == "not_applied"
+    assert client.post(f"/codes/{a}/flag/dismiss").status_code == 200
+    assert client.get(f"/codes/{a}/bulk/corrections").json() == {"rows": []}
+    assert client.get("/codes/999999/bulk/corrections").status_code == 404
