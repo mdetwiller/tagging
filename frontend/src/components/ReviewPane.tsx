@@ -222,13 +222,19 @@ export default function ReviewPane({
   }
 
   async function startBulk(id: number) {
-    await onStartBulk(id);
-    await fetchBulk();
+    try {
+      await onStartBulk(id);
+    } finally {
+      await fetchBulk();
+    }
   }
 
   async function resumeBulk(runId: number) {
-    await onResumeBulk(runId);
-    await fetchBulk();
+    try {
+      await onResumeBulk(runId);
+    } finally {
+      await fetchBulk();
+    }
   }
 
   async function cancelBulk(runId: number) {
@@ -283,7 +289,8 @@ export default function ReviewPane({
   const findingMore = anyRunning && run?.scope_code_id === codeId;
   const rescoring = anyRunning && run?.summary?.rescore_of != null && run.summary.code_id === codeId;
   const findMoreCount = data.find_more_run_ids.length;
-  const bulkDone = bulk?.state === "done";
+  // Matches the backend's find-more refusal: a done current bulk run, including one with gaps.
+  const bulkDone = bulk?.run?.status === "done" && bulk.state !== "stale";
   const liveBulk = run?.summary?.kind === "bulk" && run.summary.code_id === codeId ? run : null;
   const otherCodes = activeCodes.filter((c) => c.id !== codeId);
   const rowProps = {

@@ -20,8 +20,7 @@ function n(x: number | undefined): string {
 }
 
 function LockedProgress({ unlock }: { unlock: BulkUnlock }) {
-  // Judgments since a refinement only exist after one; until then the clean streak is the path.
-  if (unlock.judged_since_refinement > 0) {
+  if (unlock.refined_at !== null) {
     return (
       <p className="muted">
         Bulk tagging: {unlock.judged_since_refinement} of {unlock.needed} judged since your last refinement
@@ -39,6 +38,10 @@ export default function BulkTaggingPanel({ codeId, state, run, anyRunning, onSta
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cancelRequested, setCancelRequested] = useState<number | null>(null);
+  // A resume restarts the same run row, so a cancel only stays requested while that run still runs.
+  if (cancelRequested !== null && (run?.id !== cancelRequested || run.status !== "running")) {
+    setCancelRequested(null);
+  }
 
   if (!state) return null;
 
@@ -94,7 +97,7 @@ export default function BulkTaggingPanel({ codeId, state, run, anyRunning, onSta
     case "running": {
       const total = summary?.total ?? 0;
       const answered = summary?.answered ?? 0;
-      const requested = run !== null && cancelRequested === run.id && run.status === "running";
+      const requested = run !== null && cancelRequested === run.id;
       body = (
         <div className="bulk-progress">
           <span>Bulk tagging</span>{" "}

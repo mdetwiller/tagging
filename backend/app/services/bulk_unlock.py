@@ -118,6 +118,7 @@ def unlock_status(db: Session, code_id: int) -> dict:
         "needed": bulk.judgments_after_refinement,
         "streak": streak,
         "streak_needed": bulk.clean_streak,
+        "refined_at": refined_at.isoformat() if refined_at else None,
         "agreement": agreement,
         "agreement_warning": agreement["n"] > 0 and agreement["percent_match"] < bulk.agreement_warn_below,
     }

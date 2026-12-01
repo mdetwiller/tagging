@@ -91,6 +91,15 @@ def test_locked_without_refinement_or_streak(db, code, highlights):
     assert status["needed"] == 5
 
 
+def test_refined_at_is_none_before_any_refinement_and_set_after_one(db, code):
+    assert bulk_unlock.unlock_status(db, code)["refined_at"] is None
+    at = _earlier()
+    _revision(db, code, "definition", at)
+    refined_at = bulk_unlock.unlock_status(db, code)["refined_at"]
+    assert refined_at == bulk_unlock.last_refinement_at(db, code).isoformat()
+    assert datetime.fromisoformat(refined_at).replace(tzinfo=None) == at.replace(tzinfo=None)
+
+
 def test_refinement_then_five_judgments_unlocks(db, code, highlights):
     _revision(db, code, "definition", _earlier())
     _verdicts(db, code, highlights, [(True, True)] * 3 + [(True, False), (False, True)])

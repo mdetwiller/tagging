@@ -358,8 +358,8 @@ export interface NewCode {
   parent_code_id: number | null;
 }
 
-/** GET /codes/{id}/bulk `unlock`: either path unlocks. `judged_since_refinement` is 0 when the
- * code has had no refinement. Agreement is over the post-refinement judgments (the streak window
+/** GET /codes/{id}/bulk `unlock`: either path unlocks. `refined_at` is the latest refinement,
+ * null when the code has had none (then `judged_since_refinement` is 0). Agreement is over the post-refinement judgments (the streak window
  * with no refinement); `agreement_warning` only warns. */
 export interface BulkUnlock {
   unlocked: boolean;
@@ -368,6 +368,7 @@ export interface BulkUnlock {
   needed: number;
   streak: number;
   streak_needed: number;
+  refined_at: string | null;
   agreement: Agreement;
   agreement_warning: boolean;
 }
