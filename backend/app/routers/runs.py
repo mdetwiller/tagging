@@ -28,8 +28,10 @@ def _serialize_run(run: SearchRun) -> dict:
 
 @router.post("", status_code=202)
 def start(body: RunRequest | None = None) -> dict:
+    if body and body.rescore_sample and body.code_id is None:
+        raise HTTPException(status_code=400, detail="A sample rerun needs a code_id.")
     try:
-        run_id = search_run.start_run(body.code_id if body else None)
+        run_id = search_run.start_run(body.code_id if body else None, rescore_sample=bool(body and body.rescore_sample))
     except search_run.ScopeCodeNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except search_run.RunConflict as exc:

@@ -186,10 +186,17 @@ def run_kind(scope_code_id: int | None) -> str:
     return SAMPLE if scope_code_id is None else FIND_MORE
 
 
-def create_run(db_t: Session, scope_code_id: int | None) -> int:
+def create_run(db_t: Session, scope_code_id: int | None, rescore_of: int | None = None) -> int:
+    """With rescore_of (a sample run id), creates a sample rerun for the one code scope_code_id:
+    stored with no scope code and kind "sample", so it becomes that code's current sample and
+    no other code's."""
+    if rescore_of is not None:
+        summary = {"kind": SAMPLE, "code_id": scope_code_id, "rescore_of": rescore_of}
+        scope_code_id = None
+    else:
+        summary = {"kind": run_kind(scope_code_id)}
     run = SearchRun(
-        scope_code_id=scope_code_id, status="running", requests=0, tokens_used=0,
-        summary={"kind": run_kind(scope_code_id)},
+        scope_code_id=scope_code_id, status="running", requests=0, tokens_used=0, summary=summary,
     )
     db_t.add(run)
     db_t.commit()
@@ -209,7 +216,10 @@ def run_search(
     committed stay, and the error is re-raised."""
     try:
         run = db_t.get(SearchRun, run_id)
-        if run.scope_code_id is None:
+        rescore_of = (run.summary or {}).get("rescore_of")
+        if rescore_of is not None:
+            _rescore_sample(db_c, db_t, run_id, run.summary["code_id"], rescore_of, client)
+        elif run.scope_code_id is None:
             _sample(db_c, db_t, run_id, client, rng)
         else:
             _find_more(db_c, db_t, run_id, run.scope_code_id, client, rng, rank)
@@ -237,6 +247,7 @@ class _Judging:
         pool: ThreadPoolExecutor,
         extra_code_ids: list[int],
         summarize: Callable[[_Judging], dict],
+        only_code_ids: list[int] | None = None,
     ) -> None:
         config = get_config()
         self.db_t, self.run_id, self.client, self.pool = db_t, run_id, client, pool
@@ -253,7 +264,11 @@ class _Judging:
         self.all_ids = [h for h in self.highlights if h not in facilitator]
         texts = {hid: text for hid, (text, _) in self.highlights.items()}
         # Snapshotted once; codes retired mid-run keep being judged and written under these ids.
-        judge = [_snapshot(db_t, c, texts) for c in embeddings.current_active_codes(db_t)]
+        judge = [
+            _snapshot(db_t, c, texts)
+            for c in embeddings.current_active_codes(db_t)
+            if only_code_ids is None or c.id in only_code_ids
+        ]
         self.by_id = {s.id: s for s in judge}
         self.judge_ids = [s.id for s in judge]
         self.questions = [(s.id, s.instructions) for s in judge]
@@ -369,6 +384,53 @@ def _sample(db_c: Session, db_t: Session, run_id: int, client: JevClient, rng: r
         judging.finish()
 
 
+def sample_highlight_ids(db_t: Session, run_id: int, code_id: int) -> list[int]:
+    """The highlights a sample run answered for the code, in judging order."""
+    return list(
+        dict.fromkeys(
+            db_t.scalars(
+                select(Coding.highlight_id)
+                .where(Coding.run_id == run_id, Coding.code_id == code_id, Coding.is_ai_generated.is_(True))
+                .order_by(Coding.id)
+            )
+        )
+    )
+
+
+def _rescore_sample(
+    db_c: Session, db_t: Session, run_id: int, code: int, rescore_of: int, client: JevClient
+) -> None:
+    """Asks Jev about one code only, on the highlights sample run `rescore_of` answered for it,
+    under the code's current definition, rules and examples. Human judgments are untouched."""
+    cfg = get_config().search
+
+    def summarize(j: _Judging) -> dict:
+        return {
+            "kind": SAMPLE,
+            "code_id": code,
+            "rescore_of": rescore_of,
+            "codes": {
+                str(code): {
+                    "positives": j.positives[code],
+                    "tries": j.answered[code],
+                    "few": j.positives[code] < cfg.hard_to_find_below,
+                }
+            }
+            if j.answered.get(code)
+            else {},
+            **_counts(j),
+        }
+
+    with ThreadPoolExecutor(max_workers=max(1, cfg.jev_concurrency)) as pool:
+        judging = _Judging(db_c, db_t, run_id, client, pool, [code], summarize, only_code_ids=[code])
+        allowed = set(judging.all_ids)
+        sample = [h for h in sample_highlight_ids(db_t, rescore_of, code) if h in allowed]
+        size = max(1, cfg.jev_concurrency)
+        for start in range(0, len(sample), size):
+            judging.judge_batch(sample[start : start + size])
+        judging.finish()
+
+
 def _find_more(
     db_c: Session,
     db_t: Session,
@@ -457,13 +519,35 @@ def _check_can_start(db_c: Session, db_t: Session, scope_code_id: int | None) ->
         )
 
 
-def start_run(scope_code_id: int | None) -> int:
-    """Creates a running SearchRun (a sample run when scope_code_id is None) and runs it on a
-    daemon thread with its own sessions."""
+def _check_can_rescore(db_t: Session, code_id: int) -> int:
+    """A sample rerun needs an active code with a current sample; returns that sample's run id."""
+    from .judgments import latest_sample_run_id
+
+    check_no_jev_job(db_t)
+    if db_t.get(Code, code_id) is None:
+        raise ScopeCodeNotFound(f"Code {code_id} does not exist.")
+    if code_id not in {c.id for c in embeddings.current_active_codes(db_t)}:
+        raise RunConflict(f"Code {code_id} is not an active code of the current codebook.")
+    sample_run_id = latest_sample_run_id(db_t, code_id)
+    if sample_run_id is None:
+        raise RunConflict(f"Code {code_id} has no sample to rerun; start a sample run first.")
+    return sample_run_id
+
+
+def start_run(scope_code_id: int | None, rescore_sample: bool = False) -> int:
+    """Creates a running SearchRun (a sample run when scope_code_id is None; with rescore_sample,
+    a rerun of that code's current sample for that code only) and runs it on a daemon thread
+    with its own sessions."""
+    if rescore_sample and scope_code_id is None:
+        raise ValueError("A sample rerun needs a code.")
     with _start_lock:
         with CorticoSession() as db_c, TaggingSession() as db_t:
-            _check_can_start(db_c, db_t, scope_code_id)
-            run_id = create_run(db_t, scope_code_id)
+            if rescore_sample:
+                rescore_of = _check_can_rescore(db_t, scope_code_id)
+                run_id = create_run(db_t, scope_code_id, rescore_of=rescore_of)
+            else:
+                _check_can_start(db_c, db_t, scope_code_id)
+                run_id = create_run(db_t, scope_code_id)
         thread = threading.Thread(target=_background, args=(run_id,), daemon=True, name=f"search-run-{run_id}")
         _threads[run_id] = thread
         thread.start()

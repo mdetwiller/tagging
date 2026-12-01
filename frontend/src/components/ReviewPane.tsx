@@ -19,6 +19,8 @@ interface Props {
   run: RunStatus | null;
   /** Starts a find-more run for the code; throws the api error (e.g. a 409). */
   onFindMore: (codeId: number) => Promise<void>;
+  /** Judges the code's current sample highlights again, for this code only. */
+  onRescoreSample: (codeId: number) => Promise<void>;
   /** Called after any judgment or status change, so the code list can refresh agreement. */
   onChanged: () => void;
   /** Ends a review session: "Done reviewing", or leaving the code after enough new judgments. */
@@ -69,6 +71,7 @@ export default function ReviewPane({
   refreshKey,
   run,
   onFindMore,
+  onRescoreSample,
   onChanged,
   onSessionEnd,
   onNoteSaved,
@@ -177,11 +180,11 @@ export default function ReviewPane({
     setSelected(new Set());
   }
 
-  async function findMore() {
+  async function findMore(rescore = false) {
     setStartingFindMore(true);
     setFindMoreError(null);
     try {
-      await onFindMore(codeId);
+      await (rescore ? onRescoreSample(codeId) : onFindMore(codeId));
     } catch (err) {
       setFindMoreError(errorDetail(err));
     } finally {
@@ -235,6 +238,7 @@ export default function ReviewPane({
   const a = data.agreement;
   const anyRunning = run?.status === "running";
   const findingMore = anyRunning && run?.scope_code_id === codeId;
+  const rescoring = anyRunning && run?.summary?.rescore_of != null && run.summary.code_id === codeId;
   const findMoreCount = data.find_more_run_ids.length;
   const otherCodes = activeCodes.filter((c) => c.id !== codeId);
   const rowProps = {
@@ -271,17 +275,34 @@ export default function ReviewPane({
           </div>
           <div className="find-more">
             <button
-              onClick={findMore}
+              onClick={() => findMore()}
               disabled={startingFindMore || anyRunning}
               title={anyRunning && !findingMore ? "Another run is running" : undefined}
             >
               Find more for this code
+            </button>{" "}
+            <button
+              onClick={() => findMore(true)}
+              disabled={startingFindMore || anyRunning || data.sample_run_id === null}
+              title={
+                anyRunning && !rescoring
+                  ? "Another run is running"
+                  : "Ask Jev about this code again on the sample's highlights, under the current definition. Your verdicts stay."
+              }
+            >
+              Rerun sample for this code
             </button>
             {findingMore && run && (
               <span className="muted">
                 {" "}
                 Finding more… {run.requests} requests
                 {run.summary?.codes?.[String(codeId)] && `, ${run.summary.codes[String(codeId)].positives} positives`}
+              </span>
+            )}
+            {rescoring && run && (
+              <span className="muted">
+                {" "}
+                Rerunning sample… {run.requests} requests
               </span>
             )}
             {findMoreError && <p className="error">{findMoreError}</p>}

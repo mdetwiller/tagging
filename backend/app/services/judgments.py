@@ -10,7 +10,7 @@ from ..config import get_config
 from ..db import CorticoSession
 from ..models import Code, Coding, HighlightStatus, RunHighlight, SearchRun
 from ..models_cortico import Conversation, Highlight
-from . import embeddings, marks
+from . import embeddings, marks, search_run
 from .codebook_edit import CodeNotFound
 
 Status = Literal["not_started", "in_progress", "completed"]
@@ -257,22 +257,7 @@ def review(db: Session, db_c: Session, code_id: int) -> dict:
 
     sample_run_id = latest_sample_run_id(db, code_id)
     # In judging order.
-    sample_ids = (
-        list(
-            dict.fromkeys(
-                db.scalars(
-                    select(Coding.highlight_id)
-                    .where(
-                        Coding.run_id == sample_run_id, Coding.code_id == code_id,
-                        Coding.is_ai_generated.is_(True),
-                    )
-                    .order_by(Coding.id)
-                )
-            )
-        )
-        if sample_run_id is not None
-        else []
-    )
+    sample_ids = search_run.sample_highlight_ids(db, sample_run_id, code_id) if sample_run_id is not None else []
     # Newest run first, then run order.
     search_rows = list(
         db.execute(

@@ -62,6 +62,7 @@ each code's tagging prompt improves from those judgments.
   run is one whose kind is `"sample"`. Older all-codes runs (no scope code, no kind) are not
   samples; their per-code picks count as find-more rows. Only one run runs at a time.
 - A code's current sample is the newest sample run that is not running and has at least one answered highlight for that code; the review and the code list both use it, and a running sample shows only in the run status.
+- **Sample rerun** (the review's "Rerun sample for this code", `POST /runs` with `code_id` and `rescore_sample: true`, added 2026-11-30): after a code's definition changes, asks Jev about that code only, under its current definition, rules and examples, on the highlights its current sample answered (less facilitator turns). It is stored as a sample run listing only that code, so it becomes that code's current sample while every other code keeps its own. The researcher's verdicts are untouched; only the AI calls are new, so every sample row and the agreement read the new calls.
 - Candidates are ranked by embedding similarity (`text-embedding-3-small`) between each
   highlight and the code's name, definition and exemplars. Embedding the highlights is a
   one-time paid OpenAI job behind a cost warning (about 1M tokens, about $0.02).

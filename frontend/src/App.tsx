@@ -171,6 +171,7 @@ export default function App() {
   );
 
   const startSample = useCallback(() => startRun(), [startRun]);
+  const rescoreSample = useCallback((codeId: number) => startRun(codeId, true), [startRun]);
 
   // Stale code queries (after a rename or definition edit) don't reopen setup: the codebook and
   // highlight vectors are kept, and only Find more needs the refreshed query.
@@ -257,6 +258,7 @@ export default function App() {
             refreshKey={runsFinished}
             run={run}
             onFindMore={startRun}
+            onRescoreSample={rescoreSample}
             onChanged={onJudgmentsChanged}
             onSessionEnd={onSessionEnd}
             onNoteSaved={onNoteSaved}

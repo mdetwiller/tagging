@@ -87,6 +87,9 @@ export interface RunCodeProgress {
 /** A failed run may carry only `kind` and `error`; a run that has not reported yet may be null. */
 export interface RunSummary {
   kind?: RunKind;
+  /** Set on a sample rerun: the one code it judged, and the sample run whose highlights it reused. */
+  code_id?: number;
+  rescore_of?: number;
   codes?: Record<string, RunCodeProgress>;
   missing_answers?: number;
   /** Requests that still failed after the client's retries; the run skipped those highlights. */
