@@ -143,11 +143,18 @@ def test_state_progression(db, db_c, codes, highlights, monkeypatch):  # noqa: F
     assert s["state"] == "done"
     assert s["run"]["id"] == run_id
 
+    _ai(db, a, highlights[0], 0.9, run_id)
+    judgments.judge(db, a, [highlights[0][0]], applied=False)
+    assert _state(db, db_c, a)["corrections"]["count"] == 1
     db.add(CodeRules(code_id=a, include=["x"], exclude=[], source="user"))
     db.commit()
     s = _state(db, db_c, a)
     assert s["state"] == "stale"
-    assert s["run"] is None
+    # The old run and its totals stay visible, marked out of date; corrections need a current run.
+    assert s["run"]["id"] == run_id
+    assert s["totals"] == {"above": 1, "below": 0, "unanswered": 0}
+    assert s["corrections"] == {"count": 0, "highlight_ids": [], "warn": False}
+    assert s["review_counts"]["corrections_since_bulk"] == 0
     assert s["unlock"]["unlocked"] is True
 
 
@@ -163,6 +170,16 @@ def test_totals_split_at_threshold(db, db_c, codes, highlights):  # noqa: F811
     a = codes["A"]
     _bulk_with(db, a, highlights, [0.9, 0.6, 0.5, 0.3, 0.1], total=7, answered=5)
     assert _state(db, db_c, a)["totals"] == {"above": 3, "below": 2, "unanswered": 2}
+
+
+def test_totals_leave_out_facilitator_turns(db, db_c, codes, highlights, facilitator):  # noqa: F811
+    a = codes["A"]
+    _bulk_with(db, a, highlights, [0.9, 0.6, 0.3, 0.1])
+    before = _state(db, db_c, a)["totals"]
+    facilitator([highlights[0][0]])
+    after = _state(db, db_c, a)["totals"]
+    assert after["above"] + after["below"] == before["above"] + before["below"] - 1
+    assert after == {"above": 1, "below": 2, "unanswered": 0}
 
 
 def test_review_counts_buckets(db, db_c, codes, highlights, facilitator):  # noqa: F811

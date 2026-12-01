@@ -141,8 +141,9 @@ def _corrections_summary(ids: list[int]) -> dict:
     return {"count": len(ids), "highlight_ids": ids, "warn": len(ids) >= get_config().bulk.correction_warn_at}
 
 
-def _totals(db_t: Session, code: Code, run: SearchRun | None) -> dict | None:
-    """Jev's answers in the run, split at the code's current threshold."""
+def _totals(db_t: Session, code: Code, run: SearchRun | None, facilitator: set[int]) -> dict | None:
+    """Jev's answers in the run, split at the code's current threshold, leaving out highlights
+    marked as facilitator turns since the run."""
     if run is None:
         return None
     newest: dict[int, tuple[int, float]] = {}
@@ -151,6 +152,8 @@ def _totals(db_t: Session, code: Code, run: SearchRun | None) -> dict | None:
             Coding.run_id == run.id, Coding.code_id == code.id, Coding.is_ai_generated.is_(True)
         )
     ):
+        if hid in facilitator:
+            continue
         if hid not in newest or row_id > newest[hid][0]:
             newest[hid] = (row_id, p)
     above = sum(1 for _, p in newest.values() if p >= code.threshold)
@@ -162,46 +165,48 @@ def _totals(db_t: Session, code: Code, run: SearchRun | None) -> dict | None:
     }
 
 
-def _corpus_ids(db_t: Session, db_c: Session) -> list[int]:
-    """Every snapshot highlight that isn't a facilitator turn."""
-    facilitator = marks.facilitator_ids(db_t)
-    return [h for h in search_run.corpus(db_c) if h not in facilitator]
-
-
-def review_counts(db_t: Session, db_c: Session, code_id: int) -> dict:
-    """Each non-facilitator highlight in one bucket: a human verdict, else Jev's newest call at
-    the current threshold, else unanswered."""
-    code = _code(db_t, code_id)
-    latest = latest_by_pair(db_t, [code_id])
+def _review_counts(db_c: Session, latest: dict, code: Code, facilitator: set[int], n_corrections: int) -> dict:
     counts = {"human_applied": 0, "human_not_applied": 0, "ai_applied": 0, "ai_not_applied": 0, "unanswered": 0}
-    for hid in _corpus_ids(db_t, db_c):
-        row = latest.get((code_id, hid), Latest())
+    for hid in search_run.corpus(db_c):
+        if hid in facilitator:
+            continue
+        row = latest.get((code.id, hid), Latest())
         if row.human is not None:
             counts["human_applied" if row.human == "applied" else "human_not_applied"] += 1
         elif row.ai_probability is not None:
             counts["ai_applied" if row.ai_probability >= code.threshold else "ai_not_applied"] += 1
         else:
             counts["unanswered"] += 1
-    return {**counts, "corrections_since_bulk": len(corrections(db_t, code_id))}
+    return {**counts, "corrections_since_bulk": n_corrections}
+
+
+def review_counts(db_t: Session, db_c: Session, code_id: int) -> dict:
+    """Each non-facilitator highlight in one bucket: a human verdict, else Jev's newest call at
+    the current threshold, else unanswered."""
+    code = _code(db_t, code_id)
+    return _review_counts(
+        db_c, latest_by_pair(db_t, [code_id]), code, marks.facilitator_ids(db_t), len(corrections(db_t, code_id))
+    )
 
 
 def state(db_t: Session, db_c: Session, code_id: int) -> dict:
     """The code's bulk state: locked, ready, running, done, interrupted (cancelled, failed, or
     done with gaps) or stale (the newest bulk run started before the last name, definition or
-    rules change), with the current run's totals, review counts and corrections."""
+    rules change), with review counts and corrections. `run` and `totals` are the current run's,
+    or while stale the newest run's, so the old totals can show as out of date; corrections need
+    a current run."""
     code = _code(db_t, code_id)
     newest = search_run.newest_bulk_runs(db_t).get(code_id)
     current = _current(db_t, newest, code_id)
     unlock = unlock_status(db_t, code_id)
-    fixed = _corrections(
-        code, current, _completion_times(db_t, code_id), _verdicts(db_t, [code_id]), marks.facilitator_ids(db_t)
-    )
+    facilitator = marks.facilitator_ids(db_t)
+    fixed = _corrections(code, current, _completion_times(db_t, code_id), _verdicts(db_t, [code_id]), facilitator)
     return {
         "state": _state_name(newest, current, unlock["unlocked"]),
         "unlock": unlock,
-        "run": search_run.serialize_run(current) if current is not None else None,
-        "totals": _totals(db_t, code, current),
-        "review_counts": review_counts(db_t, db_c, code_id),
+        "run": search_run.serialize_run(newest) if newest is not None else None,
+        "totals": _totals(db_t, code, newest, facilitator),
+        "review_counts": _review_counts(db_c, latest_by_pair(db_t, [code_id]), code, facilitator, len(fixed)),
         "corrections": _corrections_summary(fixed),
         "complete": _is_complete(db_t, code_id),
     }
@@ -235,7 +240,9 @@ def overview(db_t: Session, db_c: Session) -> dict[str, dict]:
 def bulk_highlights(db_t: Session, db_c: Session, code_id: int, page: int) -> dict:
     """Highlights the current bulk run answered that have no verdict, aren't facilitator turns
     and whose newest AI call is at or above the threshold, in descending probability, one page
-    at a time. Rows are shaped like review() rows."""
+    at a time. Rows are shaped like review() rows. It filters on the newest AI call on purpose,
+    so every row shows a final yes; a later non-bulk "no" therefore drops a highlight that
+    totals.above still counts."""
     code = _code(db_t, code_id)
     page_size = get_config().bulk.page_size
     run = search_run.current_bulk_run(db_t, code_id)
