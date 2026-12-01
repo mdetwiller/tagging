@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import CodeRules
+from . import completion
 
 
 def current_row(db: Session, code_id: int) -> CodeRules | None:
@@ -35,11 +36,12 @@ def set_rules(
     source: str,
     proposal_id: int | None = None,
 ) -> CodeRules:
-    """Appends a new current rules row and commits."""
+    """Appends a new current rules row, reopens the code if it is complete, and commits."""
     row = CodeRules(
         code_id=code_id, include=list(include), exclude=list(exclude), source=source, proposal_id=proposal_id
     )
     db.add(row)
+    completion.reopen_after_change(db, code_id)
     db.commit()
     db.refresh(row)
     return row

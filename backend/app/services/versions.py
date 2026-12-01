@@ -7,12 +7,14 @@ from sqlalchemy.orm import Session
 
 from ..config import get_config
 from ..models import Code, Codebook, CodebookVersion, CodeRevision, CodeRules
-from . import rules
+from . import completion, rules
 from .codebook_edit import CodeEditError
 
 # Restored in this order, each with a code_revision row, like a hand edit.
 FIELDS = ("name", "definition", "threshold", "parent_code_id", "status")
 _QUERY_FIELDS = ("name", "definition")
+# A restore that changes any of these reopens a complete code.
+_REOPEN_FIELDS = (*_QUERY_FIELDS, "rules")
 
 
 class NoCodebook(LookupError):
@@ -140,6 +142,8 @@ def restore(db: Session, version_id: int) -> dict:
             setattr(code, field, after)
             if field in _QUERY_FIELDS:
                 code.query_stale = True
+        if any(change["field"] in _REOPEN_FIELDS for change in entry["changes"]):
+            completion.reopen_after_change(db, code.id)
     db.commit()
     return {"saved_version_id": before.id, "changed_codes": len(changes)}
 

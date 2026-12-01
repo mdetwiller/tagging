@@ -16,7 +16,7 @@ from ..config import get_config
 from ..db import CorticoSession, TaggingSession
 from ..models import Code, CodeExemplar, Coding, DriftProposal, RunHighlight, SearchRun
 from ..models_cortico import Highlight
-from . import embeddings, marks, rules
+from . import completion, embeddings, marks, rules
 from .embeddings import rank_candidates
 from .jev import (
     MAX_HUMAN_EXAMPLES,
@@ -283,10 +283,12 @@ class _Judging:
         self.all_ids = [h for h in self.highlights if h not in facilitator]
         texts = {hid: text for hid, (text, _) in self.highlights.items()}
         # Snapshotted once; codes retired mid-run keep being judged and written under these ids.
+        # All-codes requests leave out complete codes, except a find-more run's scope code.
+        skip = completion.complete_code_ids(db_t) - set(extra_code_ids) if only_code_ids is None else set()
         judge = [
             _snapshot(db_t, c, texts)
             for c in embeddings.current_active_codes(db_t)
-            if only_code_ids is None or c.id in only_code_ids
+            if (only_code_ids is None or c.id in only_code_ids) and c.id not in skip
         ]
         self.by_id = {s.id: s for s in judge}
         self.judge_ids = [s.id for s in judge]

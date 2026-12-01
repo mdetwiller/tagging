@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Iterable
@@ -9,13 +10,11 @@ from sqlalchemy.orm import Session
 
 from ..config import get_config
 from ..models import Code, CodeCompletion, Coding, SearchRun
-from . import embeddings, marks, search_run
+from . import completion, embeddings, marks, search_run
 from .bulk_unlock import last_change_at, unlock_status
 from .codebook_edit import CodeNotFound
+from .completion import COMPLETED, FLAG_DISMISSED
 from .judgments import Latest, latest_by_pair, row_builder
-
-FLAG_DISMISSED = "flag_dismissed"
-COMPLETED = "completed"
 
 
 def _code(db_t: Session, code_id: int) -> Code:
@@ -59,17 +58,6 @@ def _completion_times(db_t: Session, code_id: int) -> dict[str, datetime]:
         .group_by(CodeCompletion.action)
     )
     return {action: at for action, at in rows}
-
-
-def _is_complete(db_t: Session, code_id: int) -> bool:
-    """The newest completion row that isn't a dismissed flag says "completed"."""
-    action = db_t.scalar(
-        select(CodeCompletion.action)
-        .where(CodeCompletion.code_id == code_id, CodeCompletion.action != FLAG_DISMISSED)
-        .order_by(CodeCompletion.id.desc())
-        .limit(1)
-    )
-    return action == COMPLETED
 
 
 @dataclass
@@ -208,18 +196,19 @@ def state(db_t: Session, db_c: Session, code_id: int) -> dict:
         "totals": _totals(db_t, code, newest, facilitator),
         "review_counts": _review_counts(db_c, latest_by_pair(db_t, [code_id]), code, facilitator, len(fixed)),
         "corrections": _corrections_summary(fixed),
-        "complete": _is_complete(db_t, code_id),
+        "complete": completion.is_complete(db_t, code_id),
     }
 
 
 def overview(db_t: Session, db_c: Session) -> dict[str, dict]:
     """Code id (as a string) -> {state, corrections, warn, complete} for every active code of the
-    current codebook. Verdicts for all codes load in one query; runs and completion rows are
+    current codebook. Verdicts for all codes and completion rows load in one query each; runs are
     small per-code reads."""
     codes = embeddings.current_active_codes(db_t)
     newest = search_run.newest_bulk_runs(db_t)
     verdicts = _verdicts(db_t, [c.id for c in codes])
     facilitator = marks.facilitator_ids(db_t)
+    complete = completion.complete_code_ids(db_t)
     out: dict[str, dict] = {}
     for code in codes:
         run = newest.get(code.id)
@@ -232,7 +221,7 @@ def overview(db_t: Session, db_c: Session) -> dict[str, dict]:
             "state": _state_name(run, current, unlocked),
             "corrections": summary["count"],
             "warn": summary["warn"],
-            "complete": _is_complete(db_t, code.id),
+            "complete": code.id in complete,
         }
     return out
 
@@ -265,3 +254,36 @@ def bulk_highlights(db_t: Session, db_c: Session, code_id: int, page: int) -> di
     shown = ids[page * page_size : (page + 1) * page_size] if page >= 0 else []
     row = row_builder(db_t, db_c, code, latest, shown, {h: "bulk" for h in shown}, facilitator_at)
     return {"total": len(ids), "page": page, "page_size": page_size, "rows": [row(h) for h in shown]}
+
+
+def spot_check(db_t: Session, db_c: Session, code_id: int, rng: random.Random) -> dict:
+    """{above, below}: up to `bulk.spot_check_above` random highlights the current bulk run
+    called at or above the threshold, and up to `bulk.spot_check_below` it called within
+    `bulk.spot_check_band` below it, leaving out facilitator turns and highlights with a verdict.
+    Each is placed by the bulk run's own call. Rows are shaped like review() rows."""
+    code = _code(db_t, code_id)
+    cfg = get_config().bulk
+    run = search_run.current_bulk_run(db_t, code_id)
+    calls: dict[int, tuple[int, float]] = {}
+    if run is not None:
+        for row_id, hid, p in db_t.execute(
+            select(Coding.id, Coding.highlight_id, Coding.ai_probability).where(
+                Coding.run_id == run.id, Coding.code_id == code_id, Coding.is_ai_generated.is_(True)
+            )
+        ):
+            if hid not in calls or row_id > calls[hid][0]:
+                calls[hid] = (row_id, p)
+    latest = latest_by_pair(db_t, [code_id])
+    facilitator_at = marks.facilitator_marked_at(db_t)
+    open_calls = {
+        hid: p
+        for hid, (_, p) in calls.items()
+        if hid not in facilitator_at and latest.get((code_id, hid), Latest()).human is None
+    }
+    above = sorted(h for h, p in open_calls.items() if p >= code.threshold)
+    below = sorted(h for h, p in open_calls.items() if code.threshold - cfg.spot_check_band <= p < code.threshold)
+    above = rng.sample(above, min(cfg.spot_check_above, len(above)))
+    below = rng.sample(below, min(cfg.spot_check_below, len(below)))
+    picked = above + below
+    row = row_builder(db_t, db_c, code, latest, picked, {h: "bulk" for h in picked}, facilitator_at)
+    return {"above": [row(h) for h in above], "below": [row(h) for h in below]}

@@ -103,3 +103,10 @@ class AcceptProposalRequest(BaseModel):
 
     parts: list[Literal["name", "definition", "threshold", "rules"]]
     values: ProposalValues | None = None
+
+
+class CompleteRequest(BaseModel):
+    """`spot_check_ids` are the highlights the spot-check showed; leave it out when none was done."""
+
+    note: str | None = Field(default=None, max_length=20000)
+    spot_check_ids: list[int] = Field(default_factory=list)
