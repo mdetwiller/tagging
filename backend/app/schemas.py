@@ -35,10 +35,12 @@ class EmbedRequest(BaseModel):
 class RunRequest(BaseModel):
     """Leave `code_id` out for a sample run (random highlights judged against every active
     code); give it for a find-more run for that code. With `rescore_sample`, the code's current
-    sample highlights are judged again for that code only."""
+    sample highlights are judged again for that code only. With `bulk`, every highlight that is
+    not a facilitator turn and has no verdict for the code is judged for that code only."""
 
     code_id: int | None = None
     rescore_sample: bool = False
+    bulk: bool = False
 
 
 class JudgmentRequest(BaseModel):

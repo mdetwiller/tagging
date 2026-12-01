@@ -46,6 +46,10 @@ class ScopeCodeNotFound(LookupError):
     pass
 
 
+class RunNotFound(LookupError):
+    pass
+
+
 @dataclass(frozen=True)
 class _CodeSnapshot:
     id: int
@@ -180,17 +184,24 @@ def _queue(
 
 SAMPLE = "sample"
 FIND_MORE = "find_more"
+BULK = "bulk"
 
 
 def run_kind(scope_code_id: int | None) -> str:
     return SAMPLE if scope_code_id is None else FIND_MORE
 
 
-def create_run(db_t: Session, scope_code_id: int | None, rescore_of: int | None = None) -> int:
+def create_run(
+    db_t: Session, scope_code_id: int | None, rescore_of: int | None = None, bulk: bool = False
+) -> int:
     """With rescore_of (a sample run id), creates a sample rerun for the one code scope_code_id:
     stored with no scope code and kind "sample", so it becomes that code's current sample and
-    no other code's."""
-    if rescore_of is not None:
+    no other code's. With bulk, creates a bulk run for scope_code_id: no scope code, kind
+    "bulk", the code in summary["code_id"]."""
+    if bulk:
+        summary = {"kind": BULK, "code_id": scope_code_id}
+        scope_code_id = None
+    elif rescore_of is not None:
         summary = {"kind": SAMPLE, "code_id": scope_code_id, "rescore_of": rescore_of}
         scope_code_id = None
     else:
@@ -211,13 +222,16 @@ def run_search(
     rng: random.Random,
     rank: Rank = rank_candidates,
 ) -> None:
-    """Runs an existing `running` SearchRun: a sample run when it has no scope code, else a
-    find-more run for that code. On any error the run is marked failed, rows already
-    committed stay, and the error is re-raised."""
+    """Runs an existing `running` SearchRun: a bulk run when its kind is bulk, a sample rerun
+    when it has rescore_of, a sample run when it has no scope code, else a find-more run for
+    that code. On any error the run is marked failed, rows already committed stay, and the
+    error is re-raised."""
     try:
         run = db_t.get(SearchRun, run_id)
         rescore_of = (run.summary or {}).get("rescore_of")
-        if rescore_of is not None:
+        if (run.summary or {}).get("kind") == BULK:
+            _bulk(db_c, db_t, run_id, run.summary["code_id"], client)
+        elif rescore_of is not None:
             _rescore_sample(db_c, db_t, run_id, run.summary["code_id"], rescore_of, client)
         elif run.scope_code_id is None:
             _sample(db_c, db_t, run_id, client, rng)
@@ -431,6 +445,57 @@ def _rescore_sample(
         judging.finish()
 
 
+def _bulk(db_c: Session, db_t: Session, run_id: int, code: int, client: JevClient) -> None:
+    """Asks Jev about one code only, for every highlight that is not a facilitator turn, has no
+    human coding for the code, and has no AI row from this run yet (so a resumed run asks only
+    what is left). Counts carry over from the run's earlier passes; `total` is recomputed as
+    answered plus what is left. Stops between batches once the run's cancel event is set."""
+    cfg = get_config().search
+    cancelled = _cancel.setdefault(run_id, threading.Event())
+    run = db_t.get(SearchRun, run_id)
+    before = run.summary or {}
+    answered_before = set(
+        db_t.scalars(
+            select(Coding.highlight_id).where(
+                Coding.run_id == run_id, Coding.code_id == code, Coding.is_ai_generated.is_(True)
+            )
+        )
+    )
+    total = len(answered_before)
+
+    def summarize(j: _Judging) -> dict:
+        return {
+            "kind": BULK,
+            "code_id": code,
+            "total": total,
+            "answered": len(answered_before) + j.answered[code],
+            "positives": before.get("positives", 0) + j.positives[code],
+            **_counts(j),
+        }
+
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, cfg.jev_concurrency)) as pool:
+            judging = _Judging(db_c, db_t, run_id, client, pool, [code], summarize, only_code_ids=[code])
+            judging.requests, judging.tokens = run.requests, run.tokens_used
+            judging.missing_answers = before.get("missing_answers", 0)
+            judging.failed_requests = before.get("failed_requests", 0)
+            skip = judging.human_judged[code] | answered_before
+            todo = [h for h in judging.all_ids if h not in skip]
+            total += len(todo)
+            judging.save()
+            size = max(1, cfg.jev_concurrency)
+            for start in range(0, len(todo), size):
+                if cancelled.is_set():
+                    run = db_t.get(SearchRun, run_id)
+                    run.status, run.finished_at = "cancelled", _now()
+                    judging.save()
+                    return
+                judging.judge_batch(todo[start : start + size])
+            judging.finish()
+    finally:
+        _drop_cancel(run_id, cancelled)
+
+
 def _find_more(
     db_c: Session,
     db_t: Session,
@@ -485,6 +550,38 @@ def _find_more(
 # one runs at a time.
 _start_lock = threading.Lock()
 _threads: dict[int, threading.Thread] = {}
+# A bulk run's cancel event, from its start (or resume) until its thread ends.
+_cancel: dict[int, threading.Event] = {}
+
+
+def _drop_cancel(run_id: int, event: threading.Event | None) -> None:
+    """Removes the run's cancel event only if it is still this one: a resume may already have
+    registered a new event for the same run."""
+    if event is not None and _cancel.get(run_id) is event:
+        del _cancel[run_id]
+
+
+def _utc_naive(at: datetime) -> datetime:
+    """SQLite returns naive UTC; a row still in the session may hold an aware time."""
+    return at.astimezone(timezone.utc).replace(tzinfo=None) if at.tzinfo else at
+
+
+def current_bulk_run(db_t: Session, code_id: int) -> SearchRun | None:
+    """The newest bulk run for the code (any status) started at or after the code's last name,
+    definition or rules change; with no change since import, the newest bulk run."""
+    from .bulk_unlock import last_change_at
+
+    changed = last_change_at(db_t, code_id)
+    for run in db_t.scalars(
+        select(SearchRun).where(SearchRun.scope_code_id.is_(None)).order_by(SearchRun.id.desc())
+    ):
+        summary = run.summary or {}
+        if summary.get("kind") != BULK or summary.get("code_id") != code_id:
+            continue
+        if changed is None or _utc_naive(run.started_at) >= _utc_naive(changed):
+            return run
+        return None
+    return None
 
 
 def check_no_jev_job(db_t: Session) -> None:
@@ -509,6 +606,9 @@ def _check_can_start(db_c: Session, db_t: Session, scope_code_id: int | None) ->
         raise ScopeCodeNotFound(f"Code {scope_code_id} does not exist.")
     if scope_code_id not in active:
         raise RunConflict(f"Code {scope_code_id} is not an active code of the current codebook.")
+    bulk = current_bulk_run(db_t, scope_code_id)
+    if bulk is not None and bulk.status == "done":
+        raise RunConflict("every highlight already has a Jev call")
     if scope_code_id in embeddings.stale_code_ids(db_t):
         raise RunConflict(f"Code {scope_code_id} has no current query embedding; embed highlights and codes first.")
     est = embeddings.estimate(db_c, db_t)
@@ -548,13 +648,103 @@ def start_run(scope_code_id: int | None, rescore_sample: bool = False) -> int:
             else:
                 _check_can_start(db_c, db_t, scope_code_id)
                 run_id = create_run(db_t, scope_code_id)
-        thread = threading.Thread(target=_background, args=(run_id,), daemon=True, name=f"search-run-{run_id}")
-        _threads[run_id] = thread
-        thread.start()
+        _launch(run_id)
     return run_id
 
 
+def _launch(run_id: int, bulk: bool = False) -> None:
+    """Starts the run's thread. Call it under _start_lock, after the run is marked running."""
+    if bulk:
+        _cancel[run_id] = threading.Event()
+    thread = threading.Thread(target=_background, args=(run_id,), daemon=True, name=f"search-run-{run_id}")
+    _threads[run_id] = thread
+    thread.start()
+
+
+def _active(db_t: Session, code_id: int) -> bool:
+    return code_id in {c.id for c in embeddings.current_active_codes(db_t)}
+
+
+def start_bulk(code_id: int) -> int:
+    """Creates a running bulk run for the code and runs it on a daemon thread. Refused while any
+    Jev job runs, unless the code is active and unlocked, and when the code already has a
+    current bulk run (an interrupted one is resumed, not restarted)."""
+    from .bulk_unlock import unlock_status
+
+    with _start_lock:
+        with TaggingSession() as db_t:
+            check_no_jev_job(db_t)
+            if db_t.get(Code, code_id) is None:
+                raise ScopeCodeNotFound(f"Code {code_id} does not exist.")
+            if not _active(db_t, code_id):
+                raise RunConflict(f"Code {code_id} is not an active code of the current codebook.")
+            if not unlock_status(db_t, code_id)["unlocked"]:
+                raise RunConflict(f"Bulk tagging is not unlocked for code {code_id}.")
+            current = current_bulk_run(db_t, code_id)
+            if current is not None:
+                raise RunConflict(
+                    f"Code {code_id} already has a current bulk run ({current.status}); resume it instead."
+                )
+            run_id = create_run(db_t, code_id, bulk=True)
+        _launch(run_id, bulk=True)
+    return run_id
+
+
+def cancel(run_id: int) -> None:
+    """Asks a running bulk run to stop after its current batch."""
+    with TaggingSession() as db_t:
+        run = db_t.get(SearchRun, run_id)
+        if run is None:
+            raise RunNotFound(f"Search run {run_id} does not exist.")
+        if (run.summary or {}).get("kind") != BULK:
+            raise RunConflict(f"Search run {run_id} is not a bulk run; only a bulk run can be cancelled.")
+        if run.status != "running":
+            raise RunConflict(f"Search run {run_id} is not running.")
+    event = _cancel.get(run_id)
+    if event is None:
+        raise RunConflict(f"Search run {run_id} is not running.")
+    event.set()
+
+
+def resume_bulk(run_id: int) -> None:
+    """Restarts a cancelled or failed bulk run on the same row, asking only what it has not
+    answered. Refused when the code's name, definition or rules changed after the run started."""
+    from .bulk_unlock import last_change_at
+
+    with _start_lock:
+        with TaggingSession() as db_t:
+            run = db_t.get(SearchRun, run_id)
+            if run is None:
+                raise RunNotFound(f"Search run {run_id} does not exist.")
+            summary = run.summary or {}
+            if summary.get("kind") != BULK:
+                raise RunConflict(f"Search run {run_id} is not a bulk run.")
+            if run.status not in ("cancelled", "failed"):
+                raise RunConflict(f"Search run {run_id} is {run.status}; only a cancelled or failed run resumes.")
+            check_no_jev_job(db_t)
+            code_id = summary["code_id"]
+            if not _active(db_t, code_id):
+                raise RunConflict(f"Code {code_id} is not an active code of the current codebook.")
+            changed = last_change_at(db_t, code_id)
+            if changed is not None and _utc_naive(changed) > _utc_naive(run.started_at):
+                raise RunConflict(
+                    f"Code {code_id} changed after this run started; start a new bulk run once it unlocks again."
+                )
+            run.status, run.finished_at = "running", None
+            run.summary = {k: v for k, v in summary.items() if k != "error"}
+            db_t.commit()
+        _launch(run_id, bulk=True)
+
+
 def _background(run_id: int) -> None:
+    event = _cancel.get(run_id)
+    try:
+        _run_in_background(run_id)
+    finally:
+        _drop_cancel(run_id, event)
+
+
+def _run_in_background(run_id: int) -> None:
     with CorticoSession() as db_c, TaggingSession() as db_t:
         try:
             client = HttpJevClient()

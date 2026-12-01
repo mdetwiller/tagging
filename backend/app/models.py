@@ -97,7 +97,7 @@ class SearchRun(Base):
 
     id = Column(Integer, primary_key=True)
     scope_code_id = Column(Integer, ForeignKey("code.id"))
-    status = Column(String, nullable=False, default="running")  # running | done | failed
+    status = Column(String, nullable=False, default="running")  # running | done | failed | cancelled
     started_at = Column(DateTime, nullable=False, default=_now)
     finished_at = Column(DateTime)
     requests = Column(Integer, nullable=False, default=0)

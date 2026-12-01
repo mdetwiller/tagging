@@ -30,9 +30,42 @@ def _serialize_run(run: SearchRun) -> dict:
 def start(body: RunRequest | None = None) -> dict:
     if body and body.rescore_sample and body.code_id is None:
         raise HTTPException(status_code=400, detail="A sample rerun needs a code_id.")
+    if body and body.bulk and body.code_id is None:
+        raise HTTPException(status_code=400, detail="A bulk run needs a code_id.")
+    if body and body.bulk and body.rescore_sample:
+        raise HTTPException(status_code=400, detail="Choose a bulk run or a sample rerun, not both.")
     try:
-        run_id = search_run.start_run(body.code_id if body else None, rescore_sample=bool(body and body.rescore_sample))
+        if body and body.bulk:
+            run_id = search_run.start_bulk(body.code_id)
+        else:
+            run_id = search_run.start_run(
+                body.code_id if body else None, rescore_sample=bool(body and body.rescore_sample)
+            )
     except search_run.ScopeCodeNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except search_run.RunConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"run_id": run_id}
+
+
+@router.post("/{run_id}/cancel", status_code=202)
+def cancel(run_id: int) -> dict:
+    """Stops a running bulk run after its current batch; its status becomes "cancelled"."""
+    try:
+        search_run.cancel(run_id)
+    except search_run.RunNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except search_run.RunConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"run_id": run_id}
+
+
+@router.post("/{run_id}/resume", status_code=202)
+def resume(run_id: int) -> dict:
+    """Restarts a cancelled or failed bulk run on the same row, asking only what is left."""
+    try:
+        search_run.resume_bulk(run_id)
+    except search_run.RunNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except search_run.RunConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
