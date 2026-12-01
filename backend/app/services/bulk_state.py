@@ -153,9 +153,11 @@ def _totals(db_t: Session, code: Code, run: SearchRun | None, facilitator: set[i
     }
 
 
-def _review_counts(db_c: Session, latest: dict, code: Code, facilitator: set[int], n_corrections: int) -> dict:
+def _review_counts(
+    corpus_ids: Iterable[int], latest: dict, code: Code, facilitator: set[int], n_corrections: int
+) -> dict:
     counts = {"human_applied": 0, "human_not_applied": 0, "ai_applied": 0, "ai_not_applied": 0, "unanswered": 0}
-    for hid in search_run.corpus(db_c):
+    for hid in corpus_ids:
         if hid in facilitator:
             continue
         row = latest.get((code.id, hid), Latest())
@@ -173,8 +175,29 @@ def review_counts(db_t: Session, db_c: Session, code_id: int) -> dict:
     the current threshold, else unanswered."""
     code = _code(db_t, code_id)
     return _review_counts(
-        db_c, latest_by_pair(db_t, [code_id]), code, marks.facilitator_ids(db_t), len(corrections(db_t, code_id))
+        search_run.corpus(db_c), latest_by_pair(db_t, [code_id]), code, marks.facilitator_ids(db_t),
+        len(corrections(db_t, code_id)),
     )
+
+
+def review_counts_many(
+    db_t: Session, db_c: Session, codes: list[Code], latest: dict[tuple[int, int], Latest] | None = None
+) -> dict[int, dict]:
+    """Code id -> review_counts(), for many codes, loading verdicts, newest bulk runs, facilitator
+    turns and the corpus once. `latest` may be passed when the caller already holds
+    latest_by_pair() for these codes."""
+    ids = [c.id for c in codes]
+    latest = latest_by_pair(db_t, ids) if latest is None else latest
+    newest = search_run.newest_bulk_runs(db_t)
+    verdicts = _verdicts(db_t, ids)
+    facilitator = marks.facilitator_ids(db_t)
+    corpus_ids = list(search_run.corpus(db_c))
+    out: dict[int, dict] = {}
+    for code in codes:
+        current = _current(db_t, newest.get(code.id), code.id)
+        fixed = _corrections(code, current, _completion_times(db_t, code.id), verdicts, facilitator)
+        out[code.id] = _review_counts(corpus_ids, latest, code, facilitator, len(fixed))
+    return out
 
 
 def state(db_t: Session, db_c: Session, code_id: int) -> dict:
@@ -194,7 +217,9 @@ def state(db_t: Session, db_c: Session, code_id: int) -> dict:
         "unlock": unlock,
         "run": search_run.serialize_run(newest) if newest is not None else None,
         "totals": _totals(db_t, code, newest, facilitator),
-        "review_counts": _review_counts(db_c, latest_by_pair(db_t, [code_id]), code, facilitator, len(fixed)),
+        "review_counts": _review_counts(
+            search_run.corpus(db_c), latest_by_pair(db_t, [code_id]), code, facilitator, len(fixed)
+        ),
         "corrections": _corrections_summary(fixed),
         "complete": completion.is_complete(db_t, code_id),
     }

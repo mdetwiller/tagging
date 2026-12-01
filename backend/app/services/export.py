@@ -5,9 +5,10 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import Code, Codebook, CodeRevision, CodeRules, Coding, DriftProposal
+from ..models import Code, Codebook, CodeCompletion, CodeRevision, CodeRules, Coding, DriftProposal, SearchRun
 from ..models_cortico import Highlight
-from . import marks
+from . import bulk_state, completion, marks, search_run
+from .bulk_unlock import last_change_at
 from .family_notes import current_notes
 from .judgments import agreement, latest_by_pair
 from .search_run import code_instructions
@@ -28,9 +29,40 @@ def _iso(value: datetime | None) -> str | None:
     return value.isoformat()
 
 
+def _bulk_block(db_t: Session, code_id: int, run: SearchRun | None) -> dict | None:
+    """The code's newest bulk run, current or not, as bulk_state reports it."""
+    if run is None:
+        return None
+    summary = run.summary or {}
+    return {
+        "run_id": run.id,
+        "started_at": _iso(run.started_at),
+        "finished_at": _iso(run.finished_at),
+        "status": run.status,
+        "stale": not search_run.is_current(run, last_change_at(db_t, code_id)),
+        "answered": summary.get("answered", 0),
+        "failed": summary.get("failed_requests", 0) + summary.get("missing_answers", 0),
+    }
+
+
+def _completed_blocks(db_t: Session, code_ids: list[int]) -> dict[int, dict]:
+    """Code id -> {at, note, spot_check} of its newest "completed" row, for complete codes only."""
+    complete = completion.complete_code_ids(db_t)
+    out: dict[int, dict] = {}
+    for row in db_t.scalars(
+        select(CodeCompletion)
+        .where(CodeCompletion.code_id.in_(code_ids), CodeCompletion.action == completion.COMPLETED)
+        .order_by(CodeCompletion.id)
+    ):
+        if row.code_id in complete:
+            out[row.code_id] = {"at": _iso(row.created_at), "note": row.note, "spot_check": row.spot_check}
+    return out
+
+
 def build_export(db_t: Session, db_c: Session) -> dict:
     """The current (newest) codebook, every coding of its codes, and per-code extras.
-    `final` is set on one row per (code, highlight): the latest human row, else the latest AI row."""
+    `final` and `final_source` are set on one row per (code, highlight): the latest human row,
+    else the latest AI row."""
     codebook = db_t.scalars(select(Codebook).order_by(Codebook.id.desc()).limit(1)).first()
     if codebook is None:
         raise NoCodebook("No codebook has been imported yet.")
@@ -41,10 +73,17 @@ def build_export(db_t: Session, db_c: Session) -> dict:
     by_id = {c.id: c for c in codes}
 
     rows = list(db_t.scalars(select(Coding).where(Coding.code_id.in_(code_ids)).order_by(Coding.id)))
+    latest_pairs = latest_by_pair(db_t, code_ids)
     final_by_row: dict[int, bool | None] = {}
-    for (code_id, _), latest in latest_by_pair(db_t, code_ids).items():
-        row_id = latest.human_id if latest.human is not None else latest.ai_id
+    source_by_row: dict[int, str] = {}
+    for (code_id, _), latest in latest_pairs.items():
+        human = latest.human is not None
+        row_id = latest.human_id if human else latest.ai_id
         final_by_row[row_id] = latest.final(by_id[code_id].threshold)
+        source_by_row[row_id] = "human" if human else "ai"
+    counts = bulk_state.review_counts_many(db_t, db_c, codes, latest_pairs)
+    newest_bulk = search_run.newest_bulk_runs(db_t)
+    completed = _completed_blocks(db_t, code_ids)
 
     human_ids = {r.highlight_id for r in rows if not r.is_ai_generated}
     texts = (
@@ -134,6 +173,7 @@ def build_export(db_t: Session, db_c: Session) -> dict:
                 "created_by": r.created_by,
                 "created_at": _iso(r.created_at),
                 "final": final_by_row.get(r.id),
+                "final_source": source_by_row.get(r.id),
                 "ai_metadata": r.ai_metadata,
             }
             for r in rows
@@ -154,6 +194,9 @@ def build_export(db_t: Session, db_c: Session) -> dict:
                     "proposals": proposals[c.id],
                     # Highlights the researcher starred as good examples; Jev always sees them.
                     "starred_highlight_ids": marks.starred_ids(db_t, c.id),
+                    "bulk": _bulk_block(db_t, c.id, newest_bulk.get(c.id)),
+                    "completed": completed.get(c.id),
+                    "review_counts": counts[c.id],
                 }
                 for c in codes
             },
