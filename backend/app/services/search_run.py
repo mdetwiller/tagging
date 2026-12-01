@@ -448,20 +448,24 @@ def _rescore_sample(
 def _bulk(db_c: Session, db_t: Session, run_id: int, code: int, client: JevClient) -> None:
     """Asks Jev about one code only, for every highlight that is not a facilitator turn, has no
     human coding for the code, and has no AI row from this run yet (so a resumed run asks only
-    what is left). Counts carry over from the run's earlier passes; `total` is recomputed as
-    answered plus what is left. Stops between batches once the run's cancel event is set."""
+    what is left). Request and failure counts carry over from the run's earlier passes;
+    `answered` and `positives` are recounted from its rows, and `total` is answered plus what
+    is left. Stops between batches once the run's cancel event is set."""
     cfg = get_config().search
     cancelled = _cancel.setdefault(run_id, threading.Event())
     run = db_t.get(SearchRun, run_id)
     before = run.summary or {}
-    answered_before = set(
-        db_t.scalars(
-            select(Coding.highlight_id).where(
+    earlier = {
+        hid: p
+        for hid, p in db_t.execute(
+            select(Coding.highlight_id, Coding.ai_probability).where(
                 Coding.run_id == run_id, Coding.code_id == code, Coding.is_ai_generated.is_(True)
             )
         )
-    )
+    }
+    answered_before = set(earlier)
     total = len(answered_before)
+    positives_before = 0
 
     def summarize(j: _Judging) -> dict:
         return {
@@ -469,7 +473,7 @@ def _bulk(db_c: Session, db_t: Session, run_id: int, code: int, client: JevClien
             "code_id": code,
             "total": total,
             "answered": len(answered_before) + j.answered[code],
-            "positives": before.get("positives", 0) + j.positives[code],
+            "positives": positives_before + j.positives[code],
             **_counts(j),
         }
 
@@ -480,6 +484,11 @@ def _bulk(db_c: Session, db_t: Session, run_id: int, code: int, client: JevClien
             judging.missing_answers = before.get("missing_answers", 0)
             judging.failed_requests = before.get("failed_requests", 0)
             skip = judging.human_judged[code] | answered_before
+            # Recounted at the code's current threshold, so a threshold edit before a resume counts.
+            threshold = db_t.get(Code, code).threshold
+            positives_before = sum(
+                1 for hid, p in earlier.items() if p >= threshold and hid not in judging.human_judged[code]
+            )
             todo = [h for h in judging.all_ids if h not in skip]
             total += len(todo)
             judging.save()
@@ -707,7 +716,8 @@ def cancel(run_id: int) -> None:
 
 
 def resume_bulk(run_id: int) -> None:
-    """Restarts a cancelled or failed bulk run on the same row, asking only what it has not
+    """Restarts a cancelled or failed bulk run, or a done one whose answered count is below its
+    total (failed requests, missing answers), on the same row, asking only what it has not
     answered. Refused when the code's name, definition or rules changed after the run started."""
     from .bulk_unlock import last_change_at
 
@@ -719,8 +729,12 @@ def resume_bulk(run_id: int) -> None:
             summary = run.summary or {}
             if summary.get("kind") != BULK:
                 raise RunConflict(f"Search run {run_id} is not a bulk run.")
-            if run.status not in ("cancelled", "failed"):
-                raise RunConflict(f"Search run {run_id} is {run.status}; only a cancelled or failed run resumes.")
+            gaps = run.status == "done" and summary.get("answered", 0) < summary.get("total", 0)
+            if run.status not in ("cancelled", "failed") and not gaps:
+                raise RunConflict(
+                    f"Search run {run_id} is {run.status}; only a cancelled or failed run, or a done run "
+                    "with unanswered highlights, resumes."
+                )
             check_no_jev_job(db_t)
             code_id = summary["code_id"]
             if not _active(db_t, code_id):

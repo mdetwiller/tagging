@@ -264,6 +264,31 @@ def test_resume_after_orphaned_restart(codes, sessions, corpus, batch, monkeypat
     assert done.summary["answered"] == len(corpus)
 
 
+def test_resume_done_run_with_gaps_asks_only_those(codes, sessions, corpus, batch, monkeypatch):  # noqa: F811
+    a = codes["A"]
+    missing = corpus[10]
+    first = FakeJev(lambda h, c: None if h == missing else 0.0, fail_calls={3, 30})
+    run = _bulk(sessions, a, first)
+    failed = {first.bodies[n - 1]["state"]["highlight"]["id"] for n in (3, 30)}
+    assert run.status == "done"
+    assert run.summary["answered"] == len(corpus) - 3 < run.summary["total"] == len(corpus)
+    second = _resume(monkeypatch, run.id)
+    assert set(_asked(second)) == failed | {missing}
+    done = _status(run.id)
+    assert done.status == "done"
+    assert done.summary["answered"] == done.summary["total"] == len(corpus)
+
+
+def test_resume_recounts_positives_at_current_threshold(codes, sessions, corpus, batch, monkeypatch):  # noqa: F811
+    a = codes["A"]
+    run, first = _cancelled_bulk(sessions, a, score=lambda h, c: 0.6)
+    assert run.summary["positives"] == len(first.bodies)
+    with TaggingSession() as s:
+        edit_code(s, a, CodeEdit(threshold=0.7))
+    _resume(monkeypatch, run.id, score=lambda h, c: 0.6)
+    assert _status(run.id).summary["positives"] == 0
+
+
 def test_resume_refused_after_definition_change(codes, sessions, batch):  # noqa: F811
     a = codes["A"]
     run, _ = _cancelled_bulk(sessions, a)
