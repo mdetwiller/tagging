@@ -218,7 +218,7 @@ for Information media, with about 120 output tokens per call instead of about 47
 watch: the Human relationships draft was labelled narrow but also adds cases, and the
 threshold-only change (0.5 to 0.47) was fitted to a single disagreement.
 
-## Bulk tagging (settled with the user on 2026-12-01, not built)
+## Bulk tagging (settled with the user on 2026-12-01, built 2026-12-01)
 
 Once the researcher trusts a code, a bulk run asks Jev about that one code for every highlight
 in the corpus. The terms below (refinement, clean streak, bulk run, correction, complete) are
@@ -321,6 +321,19 @@ defined in `GLOSSARY.md`.
     `ai_applied` (final yes from Jev with no verdict), `ai_not_applied`, `unanswered`,
     `corrections_since_bulk`. The Bulk view shows the same counts.
 
+### Deviations from this section
+
+Decisions taken during the build:
+
+- A researcher's own rules edit counts as a refinement.
+- A done bulk run with failed or missing answers shows as interrupted and can be resumed.
+- Resume reuses the same run row and recounts positives at the current threshold.
+- Clicking the corrections flag opens a Corrections list in the Bulk view
+  (`GET /codes/{id}/bulk/corrections`), not a filter of the review.
+- `unlock` returns `refined_at`.
+- A sample run is refused when every active code is complete.
+- While out of date, the state still returns the old run and its totals.
+
 ## Milestones
 
 1. Repo and backend, import, embedding, search runs, review screen and bulk actions,
@@ -328,7 +341,7 @@ defined in `GLOSSARY.md`.
 2. Automatic drift proposals after each session (OpenAI, no warning, daily token cap in
    config), accept/edit/dismiss, re-score with Jev and show agreement before and after,
    roll back.
-3. Bulk tagging (designed, not built): unlock, bulk run with cancel and resume, Bulk view and
+3. Bulk tagging (built on branch bulk-tagging, 2026-12-01): unlock, bulk run with cancel and resume, Bulk view and
    spot-check, complete, corrections flag, export additions.
 
 ## Keys

@@ -61,6 +61,18 @@ Ports are fixed: backend 8010, frontend 5176 (`strictPort`; CORS allows only
    and Find more's random picks), and a collapsed "Below threshold" section (Find more's other similarity
    picks, including unscored ones). Each row is labelled sample, search or random.
 
+Bulk tagging: a code unlocks for bulk by either of two paths: 5 highlights judged after its latest
+refinement (a drift proposal decision, or a name, definition or rules edit), or a clean streak
+of 5 judgments that all match Jev's call (`bulk.*` in `backend/config.yaml`); the review header
+shows the progress. Then "Bulk tag" in
+its review asks Jev about that one code for every unjudged highlight (a paid run, so check the
+estimate first); "Cancel" stops it between batches, and "Resume" continues a cancelled, failed
+or incomplete run on the same row. The Bulk view shows the totals and a spot-check of random
+highlights for you to judge; "Mark complete" records the spot-check agreement and takes the code
+out of later all-codes runs. A "⚑ N corrections" flag counts your later verdicts that overturn
+Jev's bulk calls; clicking it opens a Corrections list, and "Dismiss" clears it. Editing the
+code's name, definition or rules reopens it and marks the bulk results out of date.
+
 Editing the codebook: each code has Edit (name, definition, threshold, move) and Retire.
 "+ code" above the list adds a top-level code and "+ child" under a family adds a child
 (`POST /codes`); a new code needs its query embedded ("Update embeddings") before Find more
