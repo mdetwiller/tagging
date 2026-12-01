@@ -54,7 +54,7 @@ def test_mark_complete_requires_done_bulk_run(db, db_c, codes, highlights):  # n
     _bulk_with(db, b, highlights, [0.9, 0.1], status="running")
     with pytest.raises(completion.CompletionConflict):
         completion.mark_complete(db, db_c, b, None, [])
-    _bulk_with(db, codes["C"], highlights, [0.9], total=5, answered=1)  # done with gaps: interrupted
+    _bulk_with(db, codes["C"], highlights, [0.9], status="cancelled", total=5, answered=1)
     with pytest.raises(completion.CompletionConflict):
         completion.mark_complete(db, db_c, codes["C"], None, [])
     assert _actions(db, a) == [] and _actions(db, b) == []
@@ -75,7 +75,7 @@ def test_mark_complete_records_spot_check(db, db_c, codes, highlights):  # noqa:
     assert row.note == "Looks right."
     assert row.bulk_run_id == run_id
     assert row.created_by == get_config().user_id
-    assert row.spot_check == {"shown": 4, "judged": 3, "agreed": 2}
+    assert row.spot_check == {"shown": 4, "judged": 3, "agreed": 2, "unanswered": 0}
     assert completion.is_complete(db, a) is True
     assert completion.complete_code_ids(db) >= {a}
     assert bulk_state.state(db, db_c, a)["complete"] is True
@@ -86,7 +86,7 @@ def test_mark_complete_without_spot_check(db, db_c, codes, highlights):  # noqa:
     a = codes["A"]
     _bulk_with(db, a, highlights, [0.9, 0.1], total=2, answered=2)
     row = completion.mark_complete(db, db_c, a, None, [])
-    assert row.spot_check is None and row.note is None
+    assert row.spot_check == {"unanswered": 0} and row.note is None
     assert completion.is_complete(db, a) is True
     with pytest.raises(completion.CompletionConflict):
         completion.mark_complete(db, db_c, a, None, [])
@@ -101,7 +101,17 @@ def test_mark_complete_routes(client, db, codes, highlights):  # noqa: F811
     assert res.status_code == 200
     body = res.json()
     assert body["action"] == "completed" and body["note"] == "ok" and body["bulk_run_id"] == run_id
-    assert body["spot_check"] == {"shown": 1, "judged": 0, "agreed": 0}
+    assert body["spot_check"] == {"shown": 1, "judged": 0, "agreed": 0, "unanswered": 0}
+
+
+def test_mark_complete_allowed_with_gaps_records_unanswered(db, db_c, codes, highlights):  # noqa: F811
+    a, b = codes["A"], codes["B"]
+    _bulk_with(db, a, highlights, [0.9], total=5, answered=1)
+    row = completion.mark_complete(db, db_c, a, None, [])
+    assert row.spot_check == {"unanswered": 4}
+    _bulk_with(db, b, highlights, [0.9, 0.2], total=3, answered=2)
+    row = completion.mark_complete(db, db_c, b, None, [highlights[0][0]])
+    assert row.spot_check == {"shown": 1, "judged": 0, "agreed": 0, "unanswered": 1}
 
 
 # Reopen

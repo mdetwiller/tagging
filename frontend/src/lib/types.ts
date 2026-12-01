@@ -373,8 +373,9 @@ export interface BulkUnlock {
   agreement_warning: boolean;
 }
 
-/** "interrupted": the current bulk run was cancelled, failed, or finished with gaps. "stale": the
- * newest bulk run started before the code's last name, definition or rules change. */
+/** "running": the newest bulk run is running, even if it went stale. "done": the current bulk run
+ * finished, with or without unanswered highlights. "interrupted": it was cancelled or failed.
+ * "stale": the newest bulk run started before the code's last name, definition or rules change. */
 export type BulkStateName = "locked" | "ready" | "running" | "done" | "interrupted" | "stale";
 
 /** Jev's answers in the run at the code's current threshold, leaving out facilitator turns. */
@@ -416,6 +417,8 @@ export interface BulkState {
 
 export interface BulkOverviewEntry {
   state: BulkStateName;
+  /** Computed only while locked, ready or stale; false otherwise. */
+  unlocked: boolean;
   corrections: number;
   warn: boolean;
   complete: boolean;
@@ -440,12 +443,14 @@ export interface SpotCheck {
   below: Row[];
 }
 
-/** A spot-check's result as recorded on completion: `agreed` compares each verdict with the bulk
- * run's own call at the current threshold. */
+/** Recorded on completion: `unanswered` is the bulk run's gaps; the other fields are there only
+ * when a spot-check was done, where `agreed` compares each verdict with the bulk run's own call at
+ * the current threshold. */
 export interface SpotCheckResult {
-  shown: number;
-  judged: number;
-  agreed: number;
+  shown?: number;
+  judged?: number;
+  agreed?: number;
+  unanswered: number;
 }
 
 export type CompletionAction = "completed" | "reopened" | "flag_dismissed";

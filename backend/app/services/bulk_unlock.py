@@ -71,7 +71,7 @@ def _judged(db: Session, code_id: int) -> list[tuple[int, bool, datetime]]:
 
 def unlock_status(db: Session, code_id: int) -> dict:
     """Whether bulk tagging is unlocked for the code, by either path: enough distinct highlights
-    judged after the latest refinement, or a clean streak of verdicts matching the AI's call at
+    judged after the newer of the latest refinement and the latest change, or a clean streak of verdicts matching the AI's call at
     the threshold since the latest change. Agreement is over the post-refinement judgments (the
     streak window when there has been no refinement) and only ever warns."""
     code = db.get(Code, code_id)
@@ -89,7 +89,9 @@ def unlock_status(db: Session, code_id: int) -> dict:
 
     refined_at = last_refinement_at(db, code_id)
     changed_at = last_change_at(db, code_id)
-    since_refinement = [j for j in judged if j[2] > refined_at] if refined_at is not None else []
+    # A change that is not a refinement (a version restore's rules row) still restarts the count.
+    refinement_window = _newest(refined_at, changed_at) if refined_at is not None else None
+    since_refinement = [j for j in judged if j[2] > refinement_window] if refinement_window is not None else []
     since_change = [j for j in judged if j[2] > changed_at] if changed_at is not None else judged
 
     streak = 0

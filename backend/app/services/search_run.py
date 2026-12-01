@@ -457,7 +457,8 @@ def _bulk(db_c: Session, db_t: Session, run_id: int, code: int, client: JevClien
     human coding for the code, and has no AI row from this run yet (so a resumed run asks only
     what is left). Request and failure counts carry over from the run's earlier passes;
     `answered` and `positives` are recounted from its rows, and `total` is answered plus what
-    is left. Stops between batches once the run's cancel event is set."""
+    is left. Stops between batches once the run's cancel event is set. The first finish is kept
+    in `first_finished_at`, which a resume never overwrites (the corrections baseline)."""
     cfg = get_config().search
     cancelled = _cancel.setdefault(run_id, threading.Event())
     run = db_t.get(SearchRun, run_id)
@@ -482,6 +483,7 @@ def _bulk(db_c: Session, db_t: Session, run_id: int, code: int, client: JevClien
             "answered": len(answered_before) + j.answered[code],
             "positives": positives_before + j.positives[code],
             **_counts(j),
+            **({"first_finished_at": before["first_finished_at"]} if "first_finished_at" in before else {}),
         }
 
     try:
@@ -508,6 +510,10 @@ def _bulk(db_c: Session, db_t: Session, run_id: int, code: int, client: JevClien
                     return
                 judging.judge_batch(todo[start : start + size])
             judging.finish()
+            run = db_t.get(SearchRun, run_id)
+            if "first_finished_at" not in (run.summary or {}):
+                run.summary = {**run.summary, "first_finished_at": run.finished_at.isoformat()}
+                db_t.commit()
     finally:
         _drop_cancel(run_id, cancelled)
 
@@ -648,7 +654,8 @@ def _check_can_start(db_c: Session, db_t: Session, scope_code_id: int | None) ->
     if scope_code_id not in active:
         raise RunConflict(f"Code {scope_code_id} is not an active code of the current codebook.")
     bulk = current_bulk_run(db_t, scope_code_id)
-    if bulk is not None and bulk.status == "done":
+    summary = (bulk.summary or {}) if bulk is not None else {}
+    if bulk is not None and bulk.status == "done" and summary.get("answered", 0) >= summary.get("total", 0):
         raise RunConflict("every highlight already has a Jev call")
     if scope_code_id in embeddings.stale_code_ids(db_t):
         raise RunConflict(f"Code {scope_code_id} has no current query embedding; embed highlights and codes first.")
@@ -729,6 +736,18 @@ def start_bulk(code_id: int) -> int:
             run_id = create_run(db_t, code_id, bulk=True)
         _launch(run_id, bulk=True)
     return run_id
+
+
+def cancel_running_bulk(db_t: Session, code_id: int) -> None:
+    """Asks the code's newest bulk run to stop if it is running; a name, definition or rules
+    change makes its remaining answers stale."""
+    run = newest_bulk_runs(db_t).get(code_id)
+    if run is None or run.status != "running":
+        return
+    try:
+        cancel(run.id)
+    except RunConflict:
+        pass
 
 
 def cancel(run_id: int) -> None:

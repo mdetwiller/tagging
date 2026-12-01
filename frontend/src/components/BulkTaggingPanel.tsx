@@ -19,8 +19,11 @@ function n(x: number | undefined): string {
   return (x ?? 0).toLocaleString();
 }
 
+/** Shows whichever path is closer to unlocking; on a tie, the refinement path. */
 function LockedProgress({ unlock }: { unlock: BulkUnlock }) {
-  if (unlock.refined_at !== null) {
+  const refinementLeft = unlock.needed - unlock.judged_since_refinement;
+  const streakLeft = unlock.streak_needed - unlock.streak;
+  if (unlock.refined_at !== null && refinementLeft <= streakLeft) {
     return (
       <p className="muted">
         Bulk tagging: {unlock.judged_since_refinement} of {unlock.needed} judged since your last refinement
@@ -86,8 +89,20 @@ export default function BulkTaggingPanel({ codeId, state, run, anyRunning, onSta
     </div>
   );
 
+  const resumeButton = (
+    <button
+      onClick={() => run && act(() => onResume(run.id))}
+      disabled={busy || anyRunning || run === null}
+      title={blockedTitle}
+    >
+      Resume
+    </button>
+  );
+
   let body: ReactNode;
-  switch (state.state) {
+  // A run that went stale while running still shows its progress, so it can be cancelled.
+  const shownState = run?.status === "running" ? "running" : state.state;
+  switch (shownState) {
     case "locked":
       body = <LockedProgress unlock={unlock} />;
       break;
@@ -118,25 +133,24 @@ export default function BulkTaggingPanel({ codeId, state, run, anyRunning, onSta
           <span>
             Bulk tagging interrupted: {n(summary?.answered)}/{n(summary?.total)} highlights reviewed
           </span>{" "}
-          <button
-            onClick={() => run && act(() => onResume(run.id))}
-            disabled={busy || anyRunning || run === null}
-            title={blockedTitle}
-          >
-            Resume
-          </button>
+          {resumeButton}
         </div>
       );
       break;
-    case "done":
+    case "done": {
+      const unanswered = state.totals?.unanswered ?? 0;
       body = (
-        <p className="muted">
-          Bulk tagging done
-          {state.totals && `: ${n(state.totals.above)} above threshold, ${n(state.totals.below)} below`}
-          {state.totals?.unanswered ? `, ${n(state.totals.unanswered)} unanswered` : ""}
-        </p>
+        <div>
+          <span className="muted">
+            Bulk tagging done
+            {state.totals && `: ${n(state.totals.above)} above threshold, ${n(state.totals.below)} below`}
+            {unanswered > 0 && `, ${n(unanswered)} unanswered`}
+          </span>
+          {unanswered > 0 && <> {resumeButton}</>}
+        </div>
       );
       break;
+    }
     case "stale":
       body = (
         <div>

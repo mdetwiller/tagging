@@ -252,3 +252,22 @@ def test_no_agreement_warning_without_judgments(db, code):
     status = bulk_unlock.unlock_status(db, code)
     assert status["agreement"]["n"] == 0
     assert status["agreement_warning"] is False
+
+
+def test_rules_only_restore_locks_again(db, code, highlights):
+    from app.models import SearchRun
+    from app.services import versions
+
+    version = versions.save_version(db, "no rules")
+    db.add(CodeRules(code_id=code, include=["inc"], exclude=[], source="user", created_at=_earlier()))
+    db.commit()
+    _verdicts(db, code, highlights, [(True, True)] * 3 + [(True, False), (False, True)])
+    assert bulk_unlock.unlock_status(db, code)["path"] == "refinement"
+    db.add(SearchRun(scope_code_id=None, status="done", summary={"kind": "bulk", "code_id": code, "total": 0, "answered": 0}))
+    db.commit()
+
+    result = versions.restore(db, version.id)
+    assert result["changed_codes"] == 1
+    status = bulk_unlock.unlock_status(db, code)
+    assert status["unlocked"] is False
+    assert status["judged_since_refinement"] == 0

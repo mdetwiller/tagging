@@ -41,7 +41,7 @@ interface Props {
   onProposalsRefresh: (codeId: number) => Promise<void>;
   /** After accept or rollback, which may change the code's name, definition and threshold. */
   onProposalDecided: (codeId: number) => Promise<void>;
-  /** After Mark complete, Reopen or Dismiss, so the code list's bulk overview is reloaded. */
+  /** After a bulk run starts or resumes, and after Mark complete, Reopen or Dismiss, so the code list's bulk overview is reloaded. */
   onBulkChanged: () => void;
   /** Bumped when the code list's corrections flag is clicked for this code; above 0 opens the list. */
   correctionsSeq: number;
@@ -262,6 +262,7 @@ export default function ReviewPane({
   async function startBulk(id: number) {
     try {
       await onStartBulk(id);
+      onBulkChanged();
     } finally {
       await fetchBulk();
     }
@@ -270,6 +271,7 @@ export default function ReviewPane({
   async function resumeBulk(runId: number) {
     try {
       await onResumeBulk(runId);
+      onBulkChanged();
     } finally {
       await fetchBulk();
     }
@@ -339,8 +341,8 @@ export default function ReviewPane({
   const findingMore = anyRunning && run?.scope_code_id === codeId;
   const rescoring = anyRunning && run?.summary?.rescore_of != null && run.summary.code_id === codeId;
   const findMoreCount = data.find_more_run_ids.length;
-  // Matches the backend's find-more refusal: a done current bulk run, including one with gaps.
-  const bulkDone = bulk?.run?.status === "done" && bulk.state !== "stale";
+  // Matches the backend's find-more refusal: a done current bulk run with no unanswered highlights.
+  const bulkDone = bulk?.state === "done" && (bulk.totals?.unanswered ?? 0) === 0;
   const liveBulk = run?.summary?.kind === "bulk" && run.summary.code_id === codeId ? run : null;
   const otherCodes = activeCodes.filter((c) => c.id !== codeId);
   const rowProps = {

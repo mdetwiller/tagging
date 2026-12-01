@@ -273,7 +273,7 @@ defined in `GLOSSARY.md`.
   refinement"), then "Tag all highlights" with the agreement and its warning, then a progress
   bar with Cancel and Resume while running.
 - **Code list badge:** locked, ready, running, done, interrupted or out of date.
-- **Bulk view** in the review: totals (above threshold, below, failed or unanswered) and the
+- **Bulk view** in the review: totals (above threshold, below, unanswered) and the
   review counts line (below). An **optional spot-check**, started by the researcher, shows 10
   random highlights above the threshold and 10 within 0.15 below it (both in config). Spot-check
   ✓ and ✗ are ordinary verdicts: they override Jev, count toward agreement, and a ✗ can lead to
@@ -326,7 +326,27 @@ defined in `GLOSSARY.md`.
 Decisions taken during the build:
 
 - A researcher's own rules edit counts as a refinement.
-- A done bulk run with failed or missing answers shows as interrupted and can be resumed.
+- A done bulk run with failed or missing answers is done, not interrupted: it shows "{n}
+  unanswered" in the Bulk view and the review header, can still be resumed, and can be marked
+  complete. Interrupted means cancelled or failed only. (This reverses an earlier build decision.)
+- Marking complete records the run's gaps in the completion's `spot_check` JSON:
+  `{shown, judged, agreed, unanswered}`, or `{unanswered}` without a spot-check. The export's
+  `completed.spot_check` carries it.
+- Find more is refused only while the current bulk run is done with no gaps; with gaps it is
+  allowed, and the "every highlight already has a Jev call" title shows only then.
+- The export's `bulk.failed` is the current gaps (`total - answered`).
+- The unlock's after-a-refinement path counts judgments after the newer of the last refinement
+  and the last change, so a version restore that changes only rules (a change, not a
+  refinement) locks the code again.
+- A name, definition or rules change cancels the code's running bulk run. The state is
+  "running" whenever the newest bulk run is running, even if it went stale, so it can still be
+  cancelled.
+- The corrections baseline uses the run's first finish (`summary.first_finished_at`), so
+  resuming a done run with gaps doesn't drop corrections made in between.
+- The code list badge for out-of-date results reads "out of date · ready" when the code is
+  unlocked again, matching the review header's button.
+- The locked header shows whichever unlock path is closer (the refinement path on a tie, and
+  only once there has been a refinement).
 - Resume reuses the same run row and recounts positives at the current threshold.
 - Clicking the corrections flag opens a Corrections list in the Bulk view
   (`GET /codes/{id}/bulk/corrections`), not a filter of the review.

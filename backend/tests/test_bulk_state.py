@@ -158,12 +158,57 @@ def test_state_progression(db, db_c, codes, highlights, monkeypatch):  # noqa: F
     assert s["unlock"]["unlocked"] is True
 
 
-def test_interrupted_when_cancelled(db, db_c, codes, unlocked):  # noqa: F811
+def test_interrupted_when_cancelled_or_failed(db, db_c, codes, unlocked):  # noqa: F811
     _run(db, codes["A"], status="cancelled", total=5, answered=2)
     _run(db, codes["B"], status="failed", total=5, answered=2)
-    _run(db, codes["C"], status="done", total=5, answered=4)
-    for name in ("A", "B", "C"):
+    for name in ("A", "B"):
         assert _state(db, db_c, codes[name])["state"] == "interrupted"
+
+
+def test_done_with_gaps_is_done(db, db_c, codes, unlocked):  # noqa: F811
+    c = codes["C"]
+    _run(db, c, status="done", total=5, answered=4)
+    s = _state(db, db_c, c)
+    assert s["state"] == "done"
+    assert s["totals"]["unanswered"] == 1
+
+
+def test_running_while_stale_is_running(db, db_c, codes, unlocked):  # noqa: F811
+    a = codes["A"]
+    _run(db, a, status="running")
+    db.add(CodeRules(code_id=a, include=["x"], exclude=[], source="user"))
+    db.commit()
+    assert search_run.current_bulk_run(db, a) is None
+    assert _state(db, db_c, a)["state"] == "running"
+    assert bulk_state.overview(db, db_c)[str(a)]["state"] == "running"
+
+
+def test_overview_unlock_for_stale_codes(db, db_c, codes, monkeypatch):  # noqa: F811
+    a = codes["A"]
+    _run(db, a)
+    db.add(CodeRules(code_id=a, include=["x"], exclude=[], source="proposal"))
+    db.commit()
+    entry = bulk_state.overview(db, db_c)[str(a)]
+    assert (entry["state"], entry["unlocked"]) == ("stale", False)
+    monkeypatch.setattr(get_config().bulk, "clean_streak", 0)
+    entry = bulk_state.overview(db, db_c)[str(a)]
+    assert (entry["state"], entry["unlocked"]) == ("stale", True)
+
+
+def test_corrections_baseline_is_first_finish(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    run_id = _bulk_with(db, a, highlights, [0.9, 0.9], total=3, answered=2)
+    run = db.get(SearchRun, run_id)
+    run.summary = {**run.summary, "first_finished_at": _ago(60).isoformat()}
+    db.commit()
+    _human(db, a, highlights[0], False, minutes_ago=30)  # between the first finish and a resume's
+    run.finished_at = _ago(10)
+    db.commit()
+    assert bulk_state.corrections(db, a) == [highlights[0][0]]
+    # Without first_finished_at the later finish would hide it.
+    run.summary = {k: v for k, v in run.summary.items() if k != "first_finished_at"}
+    db.commit()
+    assert bulk_state.corrections(db, a) == []
 
 
 def test_totals_split_at_threshold(db, db_c, codes, highlights):  # noqa: F811
@@ -290,7 +335,7 @@ def test_warn_at_config(db, db_c, codes, highlights, monkeypatch):  # noqa: F811
     judgments.judge(db, a, [highlights[1][0]], applied=False)
     assert _state(db, db_c, a)["corrections"]["warn"] is True
     assert bulk_state.overview(db, db_c)[str(a)] == {
-        "state": "done", "corrections": 2, "warn": True, "complete": False,
+        "state": "done", "unlocked": False, "corrections": 2, "warn": True, "complete": False,
     }
 
 
@@ -304,7 +349,8 @@ def test_overview_matches_state(db, db_c, codes, highlights, client, unlocked): 
     for code_id in (a, b, c):
         s = _state(db, db_c, code_id)
         expected = {
-            "state": s["state"], "corrections": s["corrections"]["count"],
+            "state": s["state"], "unlocked": s["state"] in ("ready", "stale") and s["unlock"]["unlocked"],
+            "corrections": s["corrections"]["count"],
             "warn": s["corrections"]["warn"], "complete": s["complete"],
         }
         assert body[str(code_id)] == expected

@@ -272,11 +272,70 @@ def test_resume_done_run_with_gaps_asks_only_those(codes, sessions, corpus, batc
     failed = {first.bodies[n - 1]["state"]["highlight"]["id"] for n in (3, 30)}
     assert run.status == "done"
     assert run.summary["answered"] == len(corpus) - 3 < run.summary["total"] == len(corpus)
+    first_finish = run.summary["first_finished_at"]
+    assert first_finish == run.finished_at.isoformat()
     second = _resume(monkeypatch, run.id)
     assert set(_asked(second)) == failed | {missing}
     done = _status(run.id)
     assert done.status == "done"
     assert done.summary["answered"] == done.summary["total"] == len(corpus)
+    # A resume moves finished_at but never the first finish (the corrections baseline).
+    assert done.summary["first_finished_at"] == first_finish
+    assert done.finished_at.isoformat() != first_finish
+
+
+def test_find_more_allowed_while_bulk_done_with_gaps(codes, sessions, corpus, batch):  # noqa: F811
+    a = codes["A"]
+    run = _bulk(sessions, a, FakeJev(lambda h, c: None if h == corpus[0] else 0.0))
+    assert run.status == "done" and run.summary["answered"] < run.summary["total"]
+    # Refused only for the code's missing query embedding, not for the bulk run.
+    with pytest.raises(search_run.RunConflict, match="no current query embedding"):
+        search_run.start_run(a)
+
+
+@pytest.mark.parametrize("edit", ["definition", "rules", "restore"])
+def test_change_during_bulk_run_cancels_it(codes, sessions, batch, edit):  # noqa: F811
+    from app.services import rules, versions
+
+    a = codes["A"]
+    db_c, db_t = sessions
+    with TaggingSession() as s:
+        version_id = versions.save_version(s, "before").id
+        rules.set_rules(s, a, ["inc"], [], source="user")
+    run_id = search_run.create_run(db_t, a, bulk=True)
+    search_run._cancel[run_id] = threading.Event()
+
+    def on_call(n: int) -> None:
+        if n != 1:
+            return
+        with TaggingSession() as s:
+            if edit == "definition":
+                edit_code(s, a, CodeEdit(definition="A changed definition of A."))
+            elif edit == "rules":
+                rules.set_rules(s, a, ["other"], [], source="user")
+            else:
+                versions.restore(s, version_id)
+        assert search_run._cancel[run_id].is_set()
+
+    client = FakeJev(lambda h, c: 0.0, on_call=on_call)
+    search_run.run_search(db_c, db_t, run_id, client, random.Random(0))
+    assert _status(run_id).status == "cancelled"
+    assert len(client.bodies) == BATCH
+
+
+def test_threshold_edit_during_bulk_run_does_not_cancel_it(codes, sessions, batch):  # noqa: F811
+    a = codes["A"]
+    db_c, db_t = sessions
+    run_id = search_run.create_run(db_t, a, bulk=True)
+    search_run._cancel[run_id] = threading.Event()
+
+    def on_call(n: int) -> None:
+        if n == 1:
+            with TaggingSession() as s:
+                edit_code(s, a, CodeEdit(threshold=0.7))
+
+    search_run.run_search(db_c, db_t, run_id, FakeJev(lambda h, c: 0.0, on_call=on_call), random.Random(0))
+    assert _status(run_id).status == "done"
 
 
 def test_resume_recounts_positives_at_current_threshold(codes, sessions, corpus, batch, monkeypatch):  # noqa: F811

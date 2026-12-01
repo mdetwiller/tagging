@@ -41,7 +41,7 @@ def _bulk_block(db_t: Session, code_id: int, run: SearchRun | None) -> dict | No
         "status": run.status,
         "stale": not search_run.is_current(run, last_change_at(db_t, code_id)),
         "answered": summary.get("answered", 0),
-        "failed": summary.get("failed_requests", 0) + summary.get("missing_answers", 0),
+        "failed": bulk_state.gaps(run),
     }
 
 

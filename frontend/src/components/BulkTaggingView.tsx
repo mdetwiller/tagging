@@ -75,9 +75,11 @@ export default function BulkTaggingView({
     };
   }, [codeId, showCorrections, bulk]);
 
-  const aboveRows = stale ? [] : (above?.rows ?? []);
   const correctionRows = showCorrections ? (corrections ?? []) : [];
   const spotRows = spotCheck ? [...spotCheck.above, ...spotCheck.below] : [];
+  // A spot-checked highlight shows only in the spot-check, so no row's DOM id repeats.
+  const spotIds = new Set(spotRows.map((r) => r.highlight_id));
+  const aboveRows = stale ? [] : (above?.rows ?? []).filter((r) => !spotIds.has(r.highlight_id));
   const shownKey = [...spotRows, ...aboveRows, ...correctionRows].map((r) => r.highlight_id).join(",");
   useEffect(() => {
     onShownChange(shownKey === "" ? [] : shownKey.split(",").map(Number));
@@ -127,7 +129,7 @@ export default function BulkTaggingView({
       </h3>
       {t && (
         <p className={stale ? "warn" : undefined}>
-          {n(t.above)} above threshold, {n(t.below)} below, {n(t.unanswered)} failed or unanswered
+          {n(t.above)} above threshold, {n(t.below)} below, {n(t.unanswered)} unanswered
           {stale && " (out of date)"}
         </p>
       )}

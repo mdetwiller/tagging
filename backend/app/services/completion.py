@@ -86,8 +86,9 @@ def _spot_check(db: Session, code: Code, run_id: int, ids: list[int]) -> dict:
 def mark_complete(
     db_t: Session, db_c: Session, code_id: int, note: str | None, spot_check_ids: list[int]
 ) -> CodeCompletion:
-    """Needs a finished, current bulk run (state "done"). `spot_check` is None when no ids are
-    given; repeated ids count once."""
+    """Needs a finished, current bulk run (state "done", gaps allowed). `spot_check` is
+    {shown, judged, agreed, unanswered}, or only {unanswered} when no ids are given, where
+    `unanswered` is the run's gaps; repeated ids count once."""
     from . import bulk_state, search_run
 
     if bulk_state.state(db_t, db_c, code_id)["state"] != "done":
@@ -96,7 +97,8 @@ def mark_complete(
         raise CompletionConflict("This code is already complete.")
     run = search_run.current_bulk_run(db_t, code_id)
     ids = list(dict.fromkeys(spot_check_ids))
-    spot_check = _spot_check(db_t, db_t.get(Code, code_id), run.id, ids) if ids else None
+    spot_check = _spot_check(db_t, db_t.get(Code, code_id), run.id, ids) if ids else {}
+    spot_check["unanswered"] = bulk_state.gaps(run)
     return _write(db_t, code_id, COMPLETED, note=note, spot_check=spot_check, bulk_run_id=run.id)
 
 
@@ -108,8 +110,11 @@ def reopen(db: Session, code_id: int) -> CodeCompletion:
 
 
 def reopen_after_change(db: Session, code_id: int) -> None:
-    """Adds a "reopened" row when the code is complete. Doesn't commit: it joins the caller's
-    transaction, which writes the change itself."""
+    """Adds a "reopened" row when the code is complete, and cancels the code's running bulk run.
+    Doesn't commit: it joins the caller's transaction, which writes the change itself."""
+    from . import search_run
+
+    search_run.cancel_running_bulk(db, code_id)
     if is_complete(db, code_id):
         db.add(CodeCompletion(code_id=code_id, action=REOPENED, created_by=get_config().user_id))
 

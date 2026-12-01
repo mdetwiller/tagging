@@ -34,20 +34,33 @@ def _current(db_t: Session, newest: SearchRun | None, code_id: int) -> SearchRun
 
 
 def _run_state(run: SearchRun) -> str:
-    summary = run.summary or {}
-    if run.status == "running":
-        return "running"
-    if run.status == "done" and summary.get("answered", 0) >= summary.get("total", 0):
-        return "done"
+    if run.status in ("running", "done"):
+        return run.status
     return "interrupted"
 
 
+def gaps(run: SearchRun | None) -> int:
+    """Highlights the run has not answered: its total less its answered count."""
+    summary = (run.summary or {}) if run is not None else {}
+    return max(0, summary.get("total", 0) - summary.get("answered", 0))
+
+
 def _state_name(newest: SearchRun | None, current: SearchRun | None, unlocked: bool) -> str:
+    # A run that went stale while running is still running, so it can be cancelled.
+    if newest is not None and newest.status == "running":
+        return "running"
     if current is not None:
         return _run_state(current)
     if newest is not None:
         return "stale"
     return "ready" if unlocked else "locked"
+
+
+def _baseline_finish(run: SearchRun) -> datetime:
+    """When the run first finished: a gap resume moves finished_at, which must not drop the
+    corrections made in between."""
+    first = (run.summary or {}).get("first_finished_at")
+    return datetime.fromisoformat(first) if first else run.finished_at
 
 
 def _completion_times(db_t: Session, code_id: int) -> dict[str, datetime]:
@@ -101,7 +114,7 @@ def _corrections(
         return []
     baseline = max(
         _naive(t)
-        for t in (run.finished_at, completion_times.get(COMPLETED), completion_times.get(FLAG_DISMISSED))
+        for t in (_baseline_finish(run), completion_times.get(COMPLETED), completion_times.get(FLAG_DISMISSED))
         if t is not None
     )
     out = []
@@ -145,11 +158,10 @@ def _totals(db_t: Session, code: Code, run: SearchRun | None, facilitator: set[i
         if hid not in newest or row_id > newest[hid][0]:
             newest[hid] = (row_id, p)
     above = sum(1 for _, p in newest.values() if p >= code.threshold)
-    summary = run.summary or {}
     return {
         "above": above,
         "below": len(newest) - above,
-        "unanswered": max(0, summary.get("total", 0) - summary.get("answered", 0)),
+        "unanswered": gaps(run),
     }
 
 
@@ -201,9 +213,10 @@ def review_counts_many(
 
 
 def state(db_t: Session, db_c: Session, code_id: int) -> dict:
-    """The code's bulk state: locked, ready, running, done, interrupted (cancelled, failed, or
-    done with gaps) or stale (the newest bulk run started before the last name, definition or
-    rules change), with review counts and corrections. `run` and `totals` are the current run's,
+    """The code's bulk state: locked, ready, running (the newest bulk run is running, even if it
+    went stale), done (the current run finished, with or without gaps), interrupted (cancelled
+    or failed) or stale (the newest bulk run started before the last name, definition or rules
+    change), with review counts and corrections. `run` and `totals` are the current run's,
     or while stale the newest run's, so the old totals can show as out of date; corrections need
     a current run."""
     code = _code(db_t, code_id)
@@ -226,8 +239,9 @@ def state(db_t: Session, db_c: Session, code_id: int) -> dict:
 
 
 def overview(db_t: Session, db_c: Session) -> dict[str, dict]:
-    """Code id (as a string) -> {state, corrections, warn, complete} for every active code of the
-    current codebook. Verdicts for all codes and completion rows load in one query each; runs are
+    """Code id (as a string) -> {state, unlocked, corrections, warn, complete} for every active
+    code of the current codebook. `unlocked` is computed only with no current bulk run (locked,
+    ready or stale) and is false otherwise. Verdicts for all codes and completion rows load in one query each; runs are
     small per-code reads."""
     codes = embeddings.current_active_codes(db_t)
     newest = search_run.newest_bulk_runs(db_t)
@@ -238,12 +252,13 @@ def overview(db_t: Session, db_c: Session) -> dict[str, dict]:
     for code in codes:
         run = newest.get(code.id)
         current = _current(db_t, run, code.id)
-        # Locked or ready matters only when there is no bulk run at all.
-        unlocked = run is None and unlock_status(db_t, code.id)["unlocked"]
+        needs_unlock = current is None and (run is None or run.status != "running")
+        unlocked = needs_unlock and unlock_status(db_t, code.id)["unlocked"]
         fixed = _corrections(code, current, _completion_times(db_t, code.id), verdicts, facilitator)
         summary = _corrections_summary(fixed)
         out[str(code.id)] = {
             "state": _state_name(run, current, unlocked),
+            "unlocked": unlocked,
             "corrections": summary["count"],
             "warn": summary["warn"],
             "complete": code.id in complete,

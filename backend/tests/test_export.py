@@ -250,12 +250,13 @@ def test_export_bulk_block(db, db_c, codes):
         "status": "done",
         "stale": False,
         "answered": 8,
-        "failed": 3,
+        "failed": 2,
     }
     assert datetime.fromisoformat(bulk["started_at"]).tzinfo is not None
     assert abs(datetime.fromisoformat(bulk["finished_at"]) - _ago(60)) < timedelta(minutes=1)
-    # Answered 8 of 10, so bulk_state calls it interrupted; status stays the run's own.
-    assert bulk_state.state(db, db_c, a)["state"] == "interrupted"
+    # Answered 8 of 10: `failed` is the current gaps, not failed_requests plus missing_answers,
+    # and a done run with gaps is still done.
+    assert bulk_state.state(db, db_c, a)["state"] == "done"
 
     edit_code(db, a, CodeEdit(definition="A new definition."))
     db.expire_all()
@@ -273,7 +274,7 @@ def test_export_bulk_block_running(db, db_c, codes):
     bulk = build_export(db, db_c)["x_tagging"]["codes"][str(a)]["bulk"]
     assert bulk == {
         "run_id": run.id, "started_at": bulk["started_at"], "finished_at": None, "status": "running",
-        "stale": False, "answered": 0, "failed": 0,
+        "stale": False, "answered": 0, "failed": 10,
     }
 
 
@@ -283,7 +284,7 @@ def test_export_completed_block(db, db_c, codes):
     db.add(CodeCompletion(code_id=a, action="completed", note="First.", spot_check=None,
                           bulk_run_id=run.id, created_by=get_config().user_id, created_at=_ago(50)))
     db.add(CodeCompletion(code_id=a, action="reopened", created_by=get_config().user_id, created_at=_ago(40)))
-    spot = {"shown": 4, "judged": 3, "agreed": 3}
+    spot = {"shown": 4, "judged": 3, "agreed": 3, "unanswered": 2}
     db.add(CodeCompletion(code_id=a, action="completed", note="Looks right.", spot_check=spot,
                           bulk_run_id=run.id, created_by=get_config().user_id, created_at=_ago(30)))
     db.add(CodeCompletion(code_id=a, action="flag_dismissed", bulk_run_id=run.id,
