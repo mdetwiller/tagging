@@ -247,6 +247,16 @@ def run_search(
         raise
 
 
+def corpus(db_c: Session) -> dict[int, tuple[str, int]]:
+    """highlight_id -> (text, conversation_id) for every snapshot highlight, in id order."""
+    return {
+        hid: (text, conversation_id)
+        for hid, text, conversation_id in db_c.execute(
+            select(Highlight.id, Highlight.text, Highlight.conversation_id).order_by(Highlight.id)
+        )
+    }
+
+
 class _Judging:
     """The request and write loop both run kinds share: one Jev request per highlight against
     every active code, one AI coding row per answer, a commit per highlight, and the failure
@@ -267,12 +277,7 @@ class _Judging:
         self.db_t, self.run_id, self.client, self.pool = db_t, run_id, client, pool
         self.model, self.user_id = config.jev.model, config.user_id
         self.summarize = summarize
-        self.highlights = {
-            hid: (text, conversation_id)
-            for hid, text, conversation_id in db_c.execute(
-                select(Highlight.id, Highlight.text, Highlight.conversation_id).order_by(Highlight.id)
-            )
-        }
+        self.highlights = corpus(db_c)
         # Facilitator turns are never sampled or searched.
         facilitator = marks.facilitator_ids(db_t)
         self.all_ids = [h for h in self.highlights if h not in facilitator]
@@ -575,22 +580,43 @@ def _utc_naive(at: datetime) -> datetime:
     return at.astimezone(timezone.utc).replace(tzinfo=None) if at.tzinfo else at
 
 
+def serialize_run(run: SearchRun) -> dict:
+    return {
+        "id": run.id,
+        "scope_code_id": run.scope_code_id,
+        "status": run.status,
+        "started_at": run.started_at.isoformat() if run.started_at else None,
+        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+        "requests": run.requests,
+        "tokens_used": run.tokens_used,
+        "summary": run.summary,
+    }
+
+
+def newest_bulk_runs(db_t: Session) -> dict[int, SearchRun]:
+    """code_id -> the code's newest bulk run, in any status, current or not."""
+    out: dict[int, SearchRun] = {}
+    for run in db_t.scalars(
+        select(SearchRun).where(SearchRun.scope_code_id.is_(None)).order_by(SearchRun.id.desc())
+    ):
+        summary = run.summary or {}
+        if summary.get("kind") == BULK:
+            out.setdefault(summary.get("code_id"), run)
+    return out
+
+
+def is_current(run: SearchRun, changed_at: datetime | None) -> bool:
+    """Whether a bulk run started at or after the code's last name, definition or rules change."""
+    return changed_at is None or _utc_naive(run.started_at) >= _utc_naive(changed_at)
+
+
 def current_bulk_run(db_t: Session, code_id: int) -> SearchRun | None:
     """The newest bulk run for the code (any status) started at or after the code's last name,
     definition or rules change; with no change since import, the newest bulk run."""
     from .bulk_unlock import last_change_at
 
-    changed = last_change_at(db_t, code_id)
-    for run in db_t.scalars(
-        select(SearchRun).where(SearchRun.scope_code_id.is_(None)).order_by(SearchRun.id.desc())
-    ):
-        summary = run.summary or {}
-        if summary.get("kind") != BULK or summary.get("code_id") != code_id:
-            continue
-        if changed is None or _utc_naive(run.started_at) >= _utc_naive(changed):
-            return run
-        return None
-    return None
+    run = newest_bulk_runs(db_t).get(code_id)
+    return run if run is not None and is_current(run, last_change_at(db_t, code_id)) else None
 
 
 def check_no_jev_job(db_t: Session) -> None:

@@ -1,0 +1,342 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app.config import get_config
+from app.db import CorticoSession, TaggingSession
+from app.main import app
+from app.models import CodeCompletion, CodeRules, Coding, SearchRun
+from app.models_cortico import Highlight
+from app.schemas import CodeEdit
+from app.services import bulk_state, judgments, search_run
+from app.services.codebook_edit import edit_code
+from tests.test_judgments import codes  # noqa: F401
+
+CORPUS = 20
+
+
+def _ago(minutes: int) -> datetime:
+    return datetime.now(timezone.utc) - timedelta(minutes=minutes)
+
+
+@pytest.fixture(scope="module")
+def highlights() -> list[tuple[int, int]]:
+    """(highlight_id, conversation_id) for the first CORPUS snapshot highlights."""
+    with CorticoSession() as s:
+        return list(
+            s.execute(select(Highlight.id, Highlight.conversation_id).order_by(Highlight.id).limit(CORPUS))
+        )
+
+
+@pytest.fixture(autouse=True)
+def small_corpus(highlights, monkeypatch):
+    """Bulk state sees only the first CORPUS highlights, so review counts are small and exact."""
+    full = search_run.corpus
+    keep = {h for h, _ in highlights}
+    monkeypatch.setattr(search_run, "corpus", lambda db_c: {h: v for h, v in full(db_c).items() if h in keep})
+
+
+@pytest.fixture
+def db():
+    with TaggingSession() as s:
+        yield s
+
+
+@pytest.fixture
+def db_c():
+    with CorticoSession() as s:
+        yield s
+
+
+@pytest.fixture
+def client():
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture
+def unlocked(monkeypatch):
+    monkeypatch.setattr(get_config().bulk, "clean_streak", 0)
+
+
+@pytest.fixture
+def facilitator():
+    marked: list[int] = []
+
+    def mark(ids: list[int]) -> None:
+        with TaggingSession() as s:
+            judgments.set_facilitator(s, ids, True)
+        marked.extend(ids)
+
+    yield mark
+    if marked:
+        with TaggingSession() as s:
+            judgments.set_facilitator(s, marked, False)
+
+
+def _run(db, code_id: int, status: str = "done", total: int = 5, answered: int = 5, kind: str = "bulk") -> int:
+    run = SearchRun(
+        scope_code_id=None, status=status, started_at=_ago(120),
+        finished_at=None if status == "running" else _ago(60),
+        summary={"kind": kind, "code_id": code_id, "total": total, "answered": answered},
+    )
+    db.add(run)
+    db.commit()
+    return run.id
+
+
+def _ai(db, code_id: int, highlight: tuple[int, int], p: float, run_id: int | None, minutes_ago: int = 90) -> None:
+    db.add(
+        Coding(
+            code_id=code_id, highlight_id=highlight[0], conversation_id=highlight[1],
+            is_ai_generated=True, ai_probability=p, status="suggested",
+            created_by=get_config().user_id, run_id=run_id, created_at=_ago(minutes_ago),
+        )
+    )
+    db.commit()
+
+
+def _human(db, code_id: int, highlight: tuple[int, int], applied: bool, minutes_ago: int) -> None:
+    db.add(
+        Coding(
+            code_id=code_id, highlight_id=highlight[0], conversation_id=highlight[1],
+            is_ai_generated=False, status="applied" if applied else "not_applied",
+            created_by=get_config().user_id, created_at=_ago(minutes_ago),
+        )
+    )
+    db.commit()
+
+
+def _bulk_with(db, code_id: int, highlights, ps: list[float], **run_kwargs) -> int:
+    run_id = _run(db, code_id, **run_kwargs)
+    for h, p in zip(highlights, ps):
+        _ai(db, code_id, h, p, run_id)
+    return run_id
+
+
+def _state(db, db_c, code_id: int) -> dict:
+    db.expire_all()
+    return bulk_state.state(db, db_c, code_id)
+
+
+def test_state_progression(db, db_c, codes, highlights, monkeypatch):  # noqa: F811
+    a = codes["A"]
+    s = _state(db, db_c, a)
+    assert s["state"] == "locked"
+    assert s["unlock"]["unlocked"] is False
+    assert s["run"] is None and s["totals"] is None
+    assert s["complete"] is False
+
+    monkeypatch.setattr(get_config().bulk, "clean_streak", 0)
+    assert _state(db, db_c, a)["state"] == "ready"
+
+    run_id = _run(db, a, status="running")
+    assert _state(db, db_c, a)["state"] == "running"
+    run = db.get(SearchRun, run_id)
+    run.status, run.finished_at = "done", _ago(60)
+    db.commit()
+    s = _state(db, db_c, a)
+    assert s["state"] == "done"
+    assert s["run"]["id"] == run_id
+
+    db.add(CodeRules(code_id=a, include=["x"], exclude=[], source="user"))
+    db.commit()
+    s = _state(db, db_c, a)
+    assert s["state"] == "stale"
+    assert s["run"] is None
+    assert s["unlock"]["unlocked"] is True
+
+
+def test_interrupted_when_cancelled(db, db_c, codes, unlocked):  # noqa: F811
+    _run(db, codes["A"], status="cancelled", total=5, answered=2)
+    _run(db, codes["B"], status="failed", total=5, answered=2)
+    _run(db, codes["C"], status="done", total=5, answered=4)
+    for name in ("A", "B", "C"):
+        assert _state(db, db_c, codes[name])["state"] == "interrupted"
+
+
+def test_totals_split_at_threshold(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    _bulk_with(db, a, highlights, [0.9, 0.6, 0.5, 0.3, 0.1], total=7, answered=5)
+    assert _state(db, db_c, a)["totals"] == {"above": 3, "below": 2, "unanswered": 2}
+
+
+def test_review_counts_buckets(db, db_c, codes, highlights, facilitator):  # noqa: F811
+    a, b = codes["A"], codes["B"]
+    run_id = _bulk_with(db, a, highlights, [0.1, 0.9, 0.9, 0.2, 0.9])
+    facilitator([highlights[4][0]])
+    _human(db, a, highlights[0], True, minutes_ago=10)
+    _human(db, a, highlights[1], False, minutes_ago=10)
+    _ai(db, b, highlights[5], 0.9, None)  # another code's row leaves highlight 5 unanswered for A
+    counts = bulk_state.review_counts(db, db_c, a)
+    assert counts == {
+        "human_applied": 1, "human_not_applied": 1, "ai_applied": 1, "ai_not_applied": 1,
+        "unanswered": CORPUS - 5, "corrections_since_bulk": 2,
+    }
+    assert counts["corrections_since_bulk"] == len(bulk_state.corrections(db, a))
+    assert run_id
+
+
+def test_threshold_change_recomputes_not_stale(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    _bulk_with(db, a, highlights, [0.6, 0.4])
+    _human(db, a, highlights[1], True, minutes_ago=10)  # agrees at 0.3, overturns at 0.5
+    s = _state(db, db_c, a)
+    assert s["state"] == "done"
+    assert s["totals"]["above"] == 1
+    assert s["corrections"]["count"] == 1
+    edit_code(db, a, CodeEdit(threshold=0.3))
+    s = _state(db, db_c, a)
+    assert s["state"] == "done"
+    assert s["totals"]["above"] == 2
+    assert s["corrections"]["count"] == 0
+    assert bulk_state.review_counts(db, db_c, a)["human_applied"] == 1
+
+
+def test_correction_from_other_code_view(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    _bulk_with(db, a, highlights, [0.9, 0.9])
+    judgments.judge(db, a, [highlights[0][0]], applied=False)
+    s = _state(db, db_c, a)["corrections"]
+    assert s == {"count": 1, "highlight_ids": [highlights[0][0]], "warn": False}
+
+
+def test_correction_missed_highlight(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    _bulk_with(db, a, highlights, [0.1, 0.1])
+    judgments.judge(db, a, [highlights[1][0]], applied=True)
+    assert bulk_state.corrections(db, a) == [highlights[1][0]]
+
+
+def test_agreeing_verdict_is_not_a_correction(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    _bulk_with(db, a, highlights, [0.9, 0.1, 0.9])
+    judgments.judge(db, a, [highlights[0][0]], applied=True)
+    judgments.judge(db, a, [highlights[1][0]], applied=False)
+    # Before the run finished: not counted, though it disagrees.
+    _human(db, a, highlights[2], False, minutes_ago=70)
+    assert bulk_state.corrections(db, a) == []
+
+
+def test_corrections_need_a_done_current_run(db, db_c, codes, highlights):  # noqa: F811
+    a, b = codes["A"], codes["B"]
+    assert bulk_state.corrections(db, a) == []
+    _bulk_with(db, b, highlights, [0.9], status="cancelled", total=5, answered=1)
+    judgments.judge(db, b, [highlights[0][0]], applied=False)
+    assert bulk_state.corrections(db, b) == []
+
+
+def test_correction_compares_ai_row_before_the_verdict(db, db_c, codes, highlights, facilitator):  # noqa: F811
+    a = codes["A"]
+    _bulk_with(db, a, highlights, [0.9, 0.9])
+    _human(db, a, highlights[0], False, minutes_ago=10)
+    # A later AI row agreeing with the verdict doesn't undo the correction.
+    _ai(db, a, highlights[0], 0.1, None, minutes_ago=5)
+    judgments.judge(db, a, [highlights[1][0]], applied=False)
+    facilitator([highlights[1][0]])
+    assert bulk_state.corrections(db, a) == [highlights[0][0]]
+
+
+def test_flag_dismissed_resets_count(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    _bulk_with(db, a, highlights, [0.9, 0.9])
+    _human(db, a, highlights[0], False, minutes_ago=10)
+    assert len(bulk_state.corrections(db, a)) == 1
+    db.add(CodeCompletion(code_id=a, action="flag_dismissed", created_by=101, created_at=_ago(5)))
+    db.commit()
+    assert bulk_state.corrections(db, a) == []
+    judgments.judge(db, a, [highlights[1][0]], applied=False)
+    assert bulk_state.corrections(db, a) == [highlights[1][0]]
+
+
+def test_completed_row_resets_count(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    _bulk_with(db, a, highlights, [0.9])
+    _human(db, a, highlights[0], False, minutes_ago=10)
+    db.add(CodeCompletion(code_id=a, action="completed", created_by=101, created_at=_ago(5)))
+    db.commit()
+    s = _state(db, db_c, a)
+    assert s["corrections"]["count"] == 0
+    assert s["complete"] is True
+
+
+def test_warn_at_config(db, db_c, codes, highlights, monkeypatch):  # noqa: F811
+    a = codes["A"]
+    monkeypatch.setattr(get_config().bulk, "correction_warn_at", 2)
+    _bulk_with(db, a, highlights, [0.9, 0.9])
+    judgments.judge(db, a, [highlights[0][0]], applied=False)
+    assert _state(db, db_c, a)["corrections"]["warn"] is False
+    judgments.judge(db, a, [highlights[1][0]], applied=False)
+    assert _state(db, db_c, a)["corrections"]["warn"] is True
+    assert bulk_state.overview(db, db_c)[str(a)] == {
+        "state": "done", "corrections": 2, "warn": True, "complete": False,
+    }
+
+
+def test_overview_matches_state(db, db_c, codes, highlights, client, unlocked):  # noqa: F811
+    a, b, c, r = codes["A"], codes["B"], codes["C"], codes["R"]
+    _bulk_with(db, a, highlights, [0.9])
+    _human(db, a, highlights[0], False, minutes_ago=10)
+    _run(db, b, status="cancelled", total=5, answered=2)
+    body = client.get("/bulk/overview").json()
+    assert str(r) not in body
+    for code_id in (a, b, c):
+        s = _state(db, db_c, code_id)
+        expected = {
+            "state": s["state"], "corrections": s["corrections"]["count"],
+            "warn": s["corrections"]["warn"], "complete": s["complete"],
+        }
+        assert body[str(code_id)] == expected
+    assert body[str(a)]["corrections"] == 1
+    assert body[str(c)]["state"] == "ready"
+
+
+def test_review_found_excludes_bulk_only_highlights(client, db, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    run_id = _run(db, a)
+    _ai(db, a, highlights[0], 0.9, run_id)  # bulk only: left out
+    _ai(db, a, highlights[1], 0.9, run_id)
+    judgments.judge(db, a, [highlights[1][0]], applied=True)  # bulk plus a verdict: kept
+    _ai(db, a, highlights[2], 0.9, None)  # an accepted proposal's row: kept
+    _ai(db, a, highlights[3], 0.9, run_id)
+    _ai(db, a, highlights[3], 0.2, _run(db, a, kind="find_more"))
+    _ai(db, a, highlights[3], 0.9, run_id, minutes_ago=80)  # also a non-bulk row: kept
+    found = [r["highlight_id"] for r in client.get(f"/codes/{a}/review").json()["found"]]
+    assert highlights[0][0] not in found
+    assert {highlights[1][0], highlights[2][0], highlights[3][0]} <= set(found)
+
+
+def test_bulk_highlights_paged(client, db, codes, highlights, monkeypatch, facilitator):  # noqa: F811
+    a = codes["A"]
+    monkeypatch.setattr(get_config().bulk, "page_size", 2)
+    _bulk_with(db, a, highlights, [0.7, 0.9, 0.7, 0.8, 0.2, 0.95, 0.99])
+    judgments.judge(db, a, [highlights[5][0]], applied=True)  # has a verdict: left out
+    facilitator([highlights[6][0]])
+    ids = [h for h, _ in highlights]
+    first = client.get(f"/codes/{a}/bulk/highlights?page=0").json()
+    assert (first["total"], first["page"], first["page_size"]) == (4, 0, 2)
+    assert [r["highlight_id"] for r in first["rows"]] == [ids[1], ids[3]]
+    second = client.get(f"/codes/{a}/bulk/highlights", params={"page": 1}).json()
+    assert [r["highlight_id"] for r in second["rows"]] == [ids[0], ids[2]]
+    row = first["rows"][0]
+    assert row["ai_probability"] == 0.9 and row["human"] is None and row["final"] is True
+    assert row["source"] == "bulk"
+    # The same shape as review() rows.
+    judgments.judge(db, a, [ids[9]], applied=True)
+    review_row = client.get(f"/codes/{a}/review").json()["found"][0]
+    assert set(row) == set(review_row)
+    assert client.get(f"/codes/{a}/bulk/highlights?page=5").json()["rows"] == []
+
+
+def test_routes_404_and_state(client, db, codes, highlights):  # noqa: F811
+    assert client.get("/codes/999999/bulk").status_code == 404
+    assert client.get("/codes/999999/bulk/highlights").status_code == 404
+    a = codes["A"]
+    _bulk_with(db, a, highlights, [0.9])
+    body = client.get(f"/codes/{a}/bulk").json()
+    assert body["state"] == "done"
+    assert body["review_counts"]["ai_applied"] == 1

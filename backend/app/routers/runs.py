@@ -13,19 +13,6 @@ from ..services import judgments, search_run
 router = APIRouter(prefix="/runs", tags=["runs"])
 
 
-def _serialize_run(run: SearchRun) -> dict:
-    return {
-        "id": run.id,
-        "scope_code_id": run.scope_code_id,
-        "status": run.status,
-        "started_at": run.started_at.isoformat() if run.started_at else None,
-        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
-        "requests": run.requests,
-        "tokens_used": run.tokens_used,
-        "summary": run.summary,
-    }
-
-
 @router.post("", status_code=202)
 def start(body: RunRequest | None = None) -> dict:
     if body and body.rescore_sample and body.code_id is None:
@@ -77,7 +64,7 @@ def latest(db: Session = Depends(get_tagging_db)) -> dict:
     run = db.scalars(select(SearchRun).order_by(SearchRun.id.desc()).limit(1)).first()
     if run is None:
         raise HTTPException(status_code=404, detail="No search runs yet.")
-    return _serialize_run(run)
+    return search_run.serialize_run(run)
 
 
 @router.get("/overview")
@@ -92,7 +79,7 @@ def overview(db: Session = Depends(get_tagging_db)) -> dict:
     for run in db.scalars(
         select(SearchRun).where(SearchRun.scope_code_id.is_not(None)).order_by(SearchRun.id.desc())
     ):
-        find_more.setdefault(str(run.scope_code_id), _serialize_run(run))
+        find_more.setdefault(str(run.scope_code_id), search_run.serialize_run(run))
     return {"sample_size": get_config().search.sample_size, "samples": samples, "find_more": find_more}
 
 
@@ -101,4 +88,4 @@ def get_run(run_id: int, db: Session = Depends(get_tagging_db)) -> dict:
     run = db.get(SearchRun, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail=f"Search run {run_id} does not exist.")
-    return _serialize_run(run)
+    return search_run.serialize_run(run)

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, Literal
+from typing import Callable, Iterable, Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -246,58 +246,35 @@ def latest_sample_run_id(db: Session, code_id: int) -> int | None:
     return current[0] if current else None
 
 
-def review(db: Session, db_c: Session, code_id: int) -> dict:
-    """The code's current sample and every find-more run for the code, one row per highlight, with
-    priority found > random > below threshold. Find-more rows include older runs' per-code
-    searches (run_highlight rows targeting this code). Facilitator turns are left out of those
-    sections and listed, from every code, in `facilitator`."""
-    code = db.get(Code, code_id)
-    if code is None:
-        raise CodeNotFound(code_id)
-
-    sample_run_id = latest_sample_run_id(db, code_id)
-    # In judging order.
-    sample_ids = search_run.sample_highlight_ids(db, sample_run_id, code_id) if sample_run_id is not None else []
-    # Newest run first, then run order.
-    search_rows = list(
-        db.execute(
-            select(RunHighlight.run_id, RunHighlight.highlight_id, RunHighlight.picked_by)
-            .where(RunHighlight.target_code_id == code_id)
-            .order_by(RunHighlight.run_id.desc(), RunHighlight.position, RunHighlight.id)
+def _with_human_or_non_bulk_ai(db: Session, code_id: int) -> set[int]:
+    """Highlights with a human row for the code, or an AI row from anything but a bulk run
+    (including rows with no run, from accepted proposals)."""
+    bulk_run_ids = [
+        run_id
+        for run_id, summary in db.execute(select(SearchRun.id, SearchRun.summary).where(SearchRun.scope_code_id.is_(None)))
+        if (summary or {}).get("kind") == search_run.BULK
+    ]
+    query = select(Coding.highlight_id).where(Coding.code_id == code_id)
+    if bulk_run_ids:
+        query = query.where(
+            Coding.is_ai_generated.is_(False) | Coding.run_id.is_(None) | Coding.run_id.not_in(bulk_run_ids)
         )
-    )
-    find_more_run_ids = list(dict.fromkeys(run_id for run_id, _, _ in search_rows))
+    return set(db.scalars(query.distinct()))
 
-    # Sample wins, then a random pick in any find-more run, so labels match the sections.
-    picked_random = {hid for _, hid, by in search_rows if by == "random"}
-    source: dict[int, str] = {h: "sample" for h in sample_ids}
-    for _, hid, _ in search_rows:
-        source.setdefault(hid, "random" if hid in picked_random else "search")
-    facilitator_at = marks.facilitator_marked_at(db)
-    candidates = [h for h in source if h not in facilitator_at]
 
-    this_code = latest_by_pair(db, [code_id])
-
-    def is_found(h: int) -> bool:
-        latest = this_code.get((code_id, h), Latest())
-        ai_yes = latest.ai_probability is not None and latest.ai_probability >= code.threshold
-        return ai_yes or latest.final(code.threshold) is True
-
-    found_listed = [h for h in candidates if is_found(h)]
-    found_set = set(found_listed)
-    random_ids = [h for h in candidates if h not in found_set and source[h] in ("sample", "random")]
-    random_set = set(random_ids)
-    below_ids = [h for h in candidates if h not in found_set and h not in random_set]
-    final_yes = [h for (_, h), latest in this_code.items() if latest.final(code.threshold) is True]
-    extra = [h for h in final_yes if h not in source and h not in facilitator_at]
-    # Final-yes highlights from no current source: newest judgment first.
-    extra.sort(key=lambda h: -max(this_code[(code_id, h)].human_id, this_code[(code_id, h)].ai_id))
-    found_ids = found_listed + extra
-
-    # Newest mark first.
-    facilitator_ids = sorted(facilitator_at, key=lambda h: facilitator_at[h], reverse=True)
+def row_builder(
+    db: Session,
+    db_c: Session,
+    code: Code,
+    this_code: dict[tuple[int, int], Latest],
+    listed: list[int],
+    source: dict[int, str],
+    facilitator_at: dict[int, object],
+) -> Callable[[int], dict]:
+    """Loads, in a few batched queries, what review rows for `listed` need, and returns the
+    function that builds one row. `this_code` is latest_by_pair for the code."""
+    code_id = code.id
     starred = set(marks.starred_ids(db, code_id))
-    listed = list(dict.fromkeys(found_ids + below_ids + random_ids + facilitator_ids))
     others = [c for c in embeddings.current_active_codes(db) if c.id != code_id]
     other_latest = latest_by_pair(db, [c.id for c in others], listed) if others and listed else {}
     texts = {
@@ -341,6 +318,64 @@ def review(db: Session, db_c: Session, code_id: int) -> dict:
                 for c in others
             ],
         }
+
+    return row
+
+
+def review(db: Session, db_c: Session, code_id: int) -> dict:
+    """The code's current sample and every find-more run for the code, one row per highlight, with
+    priority found > random > below threshold. Find-more rows include older runs' per-code
+    searches (run_highlight rows targeting this code). Facilitator turns are left out of those
+    sections and listed, from every code, in `facilitator`."""
+    code = db.get(Code, code_id)
+    if code is None:
+        raise CodeNotFound(code_id)
+
+    sample_run_id = latest_sample_run_id(db, code_id)
+    # In judging order.
+    sample_ids = search_run.sample_highlight_ids(db, sample_run_id, code_id) if sample_run_id is not None else []
+    # Newest run first, then run order.
+    search_rows = list(
+        db.execute(
+            select(RunHighlight.run_id, RunHighlight.highlight_id, RunHighlight.picked_by)
+            .where(RunHighlight.target_code_id == code_id)
+            .order_by(RunHighlight.run_id.desc(), RunHighlight.position, RunHighlight.id)
+        )
+    )
+    find_more_run_ids = list(dict.fromkeys(run_id for run_id, _, _ in search_rows))
+
+    # Sample wins, then a random pick in any find-more run, so labels match the sections.
+    picked_random = {hid for _, hid, by in search_rows if by == "random"}
+    source: dict[int, str] = {h: "sample" for h in sample_ids}
+    for _, hid, _ in search_rows:
+        source.setdefault(hid, "random" if hid in picked_random else "search")
+    facilitator_at = marks.facilitator_marked_at(db)
+    candidates = [h for h in source if h not in facilitator_at]
+
+    this_code = latest_by_pair(db, [code_id])
+
+    def is_found(h: int) -> bool:
+        latest = this_code.get((code_id, h), Latest())
+        ai_yes = latest.ai_probability is not None and latest.ai_probability >= code.threshold
+        return ai_yes or latest.final(code.threshold) is True
+
+    found_listed = [h for h in candidates if is_found(h)]
+    found_set = set(found_listed)
+    random_ids = [h for h in candidates if h not in found_set and source[h] in ("sample", "random")]
+    random_set = set(random_ids)
+    below_ids = [h for h in candidates if h not in found_set and h not in random_set]
+    final_yes = [h for (_, h), latest in this_code.items() if latest.final(code.threshold) is True]
+    # A bulk run answers every highlight, so its calls alone don't put one in the review.
+    not_bulk_only = _with_human_or_non_bulk_ai(db, code_id)
+    extra = [h for h in final_yes if h not in source and h not in facilitator_at and h in not_bulk_only]
+    # Final-yes highlights from no current source: newest judgment first.
+    extra.sort(key=lambda h: -max(this_code[(code_id, h)].human_id, this_code[(code_id, h)].ai_id))
+    found_ids = found_listed + extra
+
+    # Newest mark first.
+    facilitator_ids = sorted(facilitator_at, key=lambda h: facilitator_at[h], reverse=True)
+    listed = list(dict.fromkeys(found_ids + below_ids + random_ids + facilitator_ids))
+    row = row_builder(db, db_c, code, this_code, listed, source, facilitator_at)
 
     return {
         "code": {"id": code.id, "name": code.name, "definition": code.definition, "threshold": code.threshold, "status": code.status},

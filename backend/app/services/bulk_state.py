@@ -1,0 +1,260 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Iterable
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..config import get_config
+from ..models import Code, CodeCompletion, Coding, SearchRun
+from . import embeddings, marks, search_run
+from .bulk_unlock import last_change_at, unlock_status
+from .codebook_edit import CodeNotFound
+from .judgments import Latest, latest_by_pair, row_builder
+
+FLAG_DISMISSED = "flag_dismissed"
+COMPLETED = "completed"
+
+
+def _code(db_t: Session, code_id: int) -> Code:
+    code = db_t.get(Code, code_id)
+    if code is None:
+        raise CodeNotFound(code_id)
+    return code
+
+
+def _naive(at: datetime | None) -> datetime | None:
+    return search_run._utc_naive(at) if at is not None else None
+
+
+def _current(db_t: Session, newest: SearchRun | None, code_id: int) -> SearchRun | None:
+    """The code's newest bulk run if it started at or after the code's last change."""
+    return newest if newest is not None and search_run.is_current(newest, last_change_at(db_t, code_id)) else None
+
+
+def _run_state(run: SearchRun) -> str:
+    summary = run.summary or {}
+    if run.status == "running":
+        return "running"
+    if run.status == "done" and summary.get("answered", 0) >= summary.get("total", 0):
+        return "done"
+    return "interrupted"
+
+
+def _state_name(newest: SearchRun | None, current: SearchRun | None, unlocked: bool) -> str:
+    if current is not None:
+        return _run_state(current)
+    if newest is not None:
+        return "stale"
+    return "ready" if unlocked else "locked"
+
+
+def _completion_times(db_t: Session, code_id: int) -> dict[str, datetime]:
+    """action -> its newest row's created_at, for the code."""
+    rows = db_t.execute(
+        select(CodeCompletion.action, func.max(CodeCompletion.created_at))
+        .where(CodeCompletion.code_id == code_id)
+        .group_by(CodeCompletion.action)
+    )
+    return {action: at for action, at in rows}
+
+
+def _is_complete(db_t: Session, code_id: int) -> bool:
+    """The newest completion row that isn't a dismissed flag says "completed"."""
+    action = db_t.scalar(
+        select(CodeCompletion.action)
+        .where(CodeCompletion.code_id == code_id, CodeCompletion.action != FLAG_DISMISSED)
+        .order_by(CodeCompletion.id.desc())
+        .limit(1)
+    )
+    return action == COMPLETED
+
+
+@dataclass
+class _Verdict:
+    """A highlight's newest human row for a code, and the newest AI probability written
+    before it (by id, since rows are append-only)."""
+
+    human_id: int
+    applied: bool
+    at: datetime
+    ai_before: float | None
+
+
+def _verdicts(db_t: Session, code_ids: Iterable[int]) -> dict[tuple[int, int], _Verdict]:
+    """(code_id, highlight_id) -> _Verdict, for every pair with a human row, in one query."""
+    ai_now: dict[tuple[int, int], float] = {}
+    out: dict[tuple[int, int], _Verdict] = {}
+    rows = db_t.execute(
+        select(Coding.id, Coding.code_id, Coding.highlight_id, Coding.is_ai_generated, Coding.status,
+               Coding.ai_probability, Coding.created_at)
+        .where(Coding.code_id.in_(set(code_ids)))
+        .order_by(Coding.id)
+    )
+    for row_id, code_id, hid, is_ai, status, p, at in rows:
+        key = (code_id, hid)
+        if is_ai:
+            ai_now[key] = p
+        else:
+            out[key] = _Verdict(row_id, status == "applied", _naive(at), ai_now.get(key))
+    return out
+
+
+def _corrections(
+    code: Code,
+    run: SearchRun | None,
+    completion_times: dict[str, datetime],
+    verdicts: dict[tuple[int, int], _Verdict],
+    facilitator: set[int],
+) -> list[int]:
+    if run is None or run.status != "done" or run.finished_at is None:
+        return []
+    baseline = max(
+        _naive(t)
+        for t in (run.finished_at, completion_times.get(COMPLETED), completion_times.get(FLAG_DISMISSED))
+        if t is not None
+    )
+    out = []
+    for (code_id, hid), v in verdicts.items():
+        if code_id != code.id or hid in facilitator or v.at <= baseline or v.ai_before is None:
+            continue
+        if v.applied != (v.ai_before >= code.threshold):
+            out.append(hid)
+    return sorted(out)
+
+
+def corrections(db_t: Session, code_id: int) -> list[int]:
+    """Highlight ids, ascending, whose newest verdict for the code came after the baseline (the
+    latest of the current bulk run finishing, the code being marked complete, or the flag being
+    dismissed) and overturns the newest AI call written before it, at the current threshold.
+    Empty unless the code's current bulk run is done."""
+    code = _code(db_t, code_id)
+    return _corrections(
+        code, search_run.current_bulk_run(db_t, code_id), _completion_times(db_t, code_id),
+        _verdicts(db_t, [code_id]), marks.facilitator_ids(db_t),
+    )
+
+
+def _corrections_summary(ids: list[int]) -> dict:
+    return {"count": len(ids), "highlight_ids": ids, "warn": len(ids) >= get_config().bulk.correction_warn_at}
+
+
+def _totals(db_t: Session, code: Code, run: SearchRun | None) -> dict | None:
+    """Jev's answers in the run, split at the code's current threshold."""
+    if run is None:
+        return None
+    newest: dict[int, tuple[int, float]] = {}
+    for row_id, hid, p in db_t.execute(
+        select(Coding.id, Coding.highlight_id, Coding.ai_probability).where(
+            Coding.run_id == run.id, Coding.code_id == code.id, Coding.is_ai_generated.is_(True)
+        )
+    ):
+        if hid not in newest or row_id > newest[hid][0]:
+            newest[hid] = (row_id, p)
+    above = sum(1 for _, p in newest.values() if p >= code.threshold)
+    summary = run.summary or {}
+    return {
+        "above": above,
+        "below": len(newest) - above,
+        "unanswered": max(0, summary.get("total", 0) - summary.get("answered", 0)),
+    }
+
+
+def _corpus_ids(db_t: Session, db_c: Session) -> list[int]:
+    """Every snapshot highlight that isn't a facilitator turn."""
+    facilitator = marks.facilitator_ids(db_t)
+    return [h for h in search_run.corpus(db_c) if h not in facilitator]
+
+
+def review_counts(db_t: Session, db_c: Session, code_id: int) -> dict:
+    """Each non-facilitator highlight in one bucket: a human verdict, else Jev's newest call at
+    the current threshold, else unanswered."""
+    code = _code(db_t, code_id)
+    latest = latest_by_pair(db_t, [code_id])
+    counts = {"human_applied": 0, "human_not_applied": 0, "ai_applied": 0, "ai_not_applied": 0, "unanswered": 0}
+    for hid in _corpus_ids(db_t, db_c):
+        row = latest.get((code_id, hid), Latest())
+        if row.human is not None:
+            counts["human_applied" if row.human == "applied" else "human_not_applied"] += 1
+        elif row.ai_probability is not None:
+            counts["ai_applied" if row.ai_probability >= code.threshold else "ai_not_applied"] += 1
+        else:
+            counts["unanswered"] += 1
+    return {**counts, "corrections_since_bulk": len(corrections(db_t, code_id))}
+
+
+def state(db_t: Session, db_c: Session, code_id: int) -> dict:
+    """The code's bulk state: locked, ready, running, done, interrupted (cancelled, failed, or
+    done with gaps) or stale (the newest bulk run started before the last name, definition or
+    rules change), with the current run's totals, review counts and corrections."""
+    code = _code(db_t, code_id)
+    newest = search_run.newest_bulk_runs(db_t).get(code_id)
+    current = _current(db_t, newest, code_id)
+    unlock = unlock_status(db_t, code_id)
+    fixed = _corrections(
+        code, current, _completion_times(db_t, code_id), _verdicts(db_t, [code_id]), marks.facilitator_ids(db_t)
+    )
+    return {
+        "state": _state_name(newest, current, unlock["unlocked"]),
+        "unlock": unlock,
+        "run": search_run.serialize_run(current) if current is not None else None,
+        "totals": _totals(db_t, code, current),
+        "review_counts": review_counts(db_t, db_c, code_id),
+        "corrections": _corrections_summary(fixed),
+        "complete": _is_complete(db_t, code_id),
+    }
+
+
+def overview(db_t: Session, db_c: Session) -> dict[str, dict]:
+    """Code id (as a string) -> {state, corrections, warn, complete} for every active code of the
+    current codebook. Verdicts for all codes load in one query; runs and completion rows are
+    small per-code reads."""
+    codes = embeddings.current_active_codes(db_t)
+    newest = search_run.newest_bulk_runs(db_t)
+    verdicts = _verdicts(db_t, [c.id for c in codes])
+    facilitator = marks.facilitator_ids(db_t)
+    out: dict[str, dict] = {}
+    for code in codes:
+        run = newest.get(code.id)
+        current = _current(db_t, run, code.id)
+        # Locked or ready matters only when there is no bulk run at all.
+        unlocked = run is None and unlock_status(db_t, code.id)["unlocked"]
+        fixed = _corrections(code, current, _completion_times(db_t, code.id), verdicts, facilitator)
+        summary = _corrections_summary(fixed)
+        out[str(code.id)] = {
+            "state": _state_name(run, current, unlocked),
+            "corrections": summary["count"],
+            "warn": summary["warn"],
+            "complete": _is_complete(db_t, code.id),
+        }
+    return out
+
+
+def bulk_highlights(db_t: Session, db_c: Session, code_id: int, page: int) -> dict:
+    """Highlights the current bulk run answered that have no verdict, aren't facilitator turns
+    and whose newest AI call is at or above the threshold, in descending probability, one page
+    at a time. Rows are shaped like review() rows."""
+    code = _code(db_t, code_id)
+    page_size = get_config().bulk.page_size
+    run = search_run.current_bulk_run(db_t, code_id)
+    ids: list[int] = []
+    latest = latest_by_pair(db_t, [code_id])
+    facilitator_at = marks.facilitator_marked_at(db_t)
+    if run is not None:
+        answered = set(
+            db_t.scalars(
+                select(Coding.highlight_id).where(Coding.run_id == run.id, Coding.code_id == code_id).distinct()
+            )
+        )
+        for hid in answered:
+            row = latest.get((code_id, hid), Latest())
+            if hid in facilitator_at or row.human is not None:
+                continue
+            if row.ai_probability is not None and row.ai_probability >= code.threshold:
+                ids.append(hid)
+        ids.sort(key=lambda h: (-latest[(code_id, h)].ai_probability, h))
+    shown = ids[page * page_size : (page + 1) * page_size] if page >= 0 else []
+    row = row_builder(db_t, db_c, code, latest, shown, {h: "bulk" for h in shown}, facilitator_at)
+    return {"total": len(ids), "page": page, "page_size": page_size, "rows": [row(h) for h in shown]}
