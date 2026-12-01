@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from app.config import get_config
 from app.models import CodeCompletion
 from app.schemas import CodeEdit
-from app.services import bulk_state, completion, rules, versions
+from app.services import bulk_state, completion, rules, search_run, versions
 from app.services.codebook_edit import edit_code
 from tests.test_bulk_state import (  # noqa: F401
     _ai,
@@ -275,3 +275,25 @@ def test_find_more_skips_other_complete_codes(db, codes, sessions, concurrency, 
     assert run.status == "done" and client.bodies
     # The scope code is asked even though it is complete; other complete codes are not.
     assert all(set(body["questions"]) == {f"c{a}", f"c{c}"} for body in client.bodies)
+
+
+def test_sample_run_refused_when_every_active_code_is_complete(client, db, codes):  # noqa: F811
+    for name in ("A", "B", "C"):
+        _complete_row(db, codes[name])
+    res = client.post("/runs", json={})
+    assert res.status_code == 409
+    assert res.json()["detail"] == "every active code is complete"
+    # Reopening one code lets a sample run start again (checked without starting it).
+    completion.reopen(db, codes["B"])
+    search_run._check_can_start(None, db, None)
+
+
+def test_find_more_not_refused_for_completeness(db, db_c, codes):  # noqa: F811
+    # A find-more run always asks its own scope code, so complete codes never leave it empty;
+    # it goes on to the embedding checks.
+    for name in ("A", "B", "C"):
+        _complete_row(db, codes[name])
+    with pytest.raises(search_run.RunConflict) as exc:
+        search_run._check_can_start(db_c, db, codes["A"])
+    assert "every active code is complete" not in str(exc.value)
+    assert "embed" in str(exc.value).lower()

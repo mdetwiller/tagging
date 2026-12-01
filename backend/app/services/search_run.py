@@ -631,13 +631,17 @@ def check_no_jev_job(db_t: Session) -> None:
 
 
 def _check_can_start(db_c: Session, db_t: Session, scope_code_id: int | None) -> None:
-    """A sample run (no scope code) needs only active codes; a find-more run also needs the
-    code's query embedding and every highlight embedded, because it ranks by similarity."""
+    """A sample run (no scope code) needs an active code that is not complete, since complete
+    codes are left out of its requests; a find-more run always asks its scope code, and also
+    needs that code's query embedding and every highlight embedded, because it ranks by
+    similarity."""
     check_no_jev_job(db_t)
     active = {c.id for c in embeddings.current_active_codes(db_t)}
     if scope_code_id is None:
         if not active:
             raise RunConflict("The current codebook has no active codes.")
+        if active <= completion.complete_code_ids(db_t):
+            raise RunConflict("every active code is complete")
         return
     if db_t.get(Code, scope_code_id) is None:
         raise ScopeCodeNotFound(f"Code {scope_code_id} does not exist.")
