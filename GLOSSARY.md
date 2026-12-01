@@ -49,3 +49,31 @@ A change type that moves only the probability at or above which the tagger's cal
 A change type saying the code should stay as it is because the disagreements are not the code's
 fault, with a one-line reason.
 _Avoid_: rejection, empty proposal
+
+### Bulk tagging
+
+**Refinement**:
+A decision the researcher makes about a code's boundary: accepting, dismissing or rolling back a
+drift proposal, or editing the code's name, definition or rules. A no-change answer from drift
+is not one.
+_Avoid_: revision, update
+
+**Clean streak**:
+The researcher's most recent verdicts on a code, since its last name, definition or rules
+change, all matching the tagger's calls. Five unlock bulk tagging without a refinement.
+_Avoid_: perfect score, approval run
+
+**Bulk run**:
+A run that asks the tagger about one code for every highlight in the corpus that has no verdict
+for it and is not a facilitator turn.
+_Avoid_: full run, batch job, auto-tagging
+
+**Correction**:
+A verdict that overturns the tagger's latest call for a code that has bulk results, in either
+direction and from any code's view.
+_Avoid_: disagreement (which needs no bulk run), override
+
+**Complete**:
+A code the researcher has signed off after a finished, current bulk run. It is left out of
+all-codes runs and reopens when its name, definition or rules change.
+_Avoid_: done, approved, retired
