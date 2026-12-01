@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, errorDetail } from "../lib/api";
-import type { Agreement, Codebook, CodeEdit, CodeOut, RunCodeProgress, RunOverview, RunStatus } from "../lib/types";
+import type { Agreement, BulkOverview, Codebook, CodeEdit, CodeOut, RunCodeProgress, RunOverview, RunStatus } from "../lib/types";
 import FamilyNote from "./FamilyNote";
 
 interface Props {
@@ -19,6 +19,8 @@ interface Props {
   onNoteSaved: (codeId: number, text: string) => void;
   /** Codes with an open (`suggested`) drift proposal, among those whose proposals are loaded. */
   proposalCodeIds: Set<number>;
+  /** Each active code's bulk state, from GET /bulk/overview; null until it loads. */
+  bulkOverview: BulkOverview | null;
 }
 
 function allCodes(codes: CodeOut[]): CodeOut[] {

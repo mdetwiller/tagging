@@ -128,6 +128,10 @@ select {
   color: #b42318;
 }
 
+.run-cancelled {
+  color: #57606a;
+}
+
 .code-tree,
 .children {
   list-style: none;
@@ -425,6 +429,21 @@ select {
 
 .find-more {
   margin-top: 8px;
+}
+
+.bulk-panel {
+  margin-top: 8px;
+}
+
+.bulk-panel p {
+  margin: 4px 0;
+}
+
+.bulk-progress {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
 }
 
 .source {

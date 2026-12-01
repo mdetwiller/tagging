@@ -5,7 +5,7 @@ import type { RunStatus } from "./types";
 const POLL_MS = 2000;
 
 /** The newest run (loaded on mount), polled while it runs. Only one run can run at a time, so
- * both the sample button and "Find more" hand their new run to `start` here. */
+ * the sample button, "Find more" and bulk tagging hand their new or resumed run to this hook. */
 export function useRun(onFinished: () => void) {
   const [run, setRun] = useState<RunStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -47,5 +47,17 @@ export function useRun(onFinished: () => void) {
     setRun(await api.getRun(run_id));
   }, []);
 
-  return { run, error, start };
+  /** Starts a bulk run for the code; throws the api error (e.g. a 409 while locked). */
+  const startBulk = useCallback(async (codeId: number) => {
+    const { run_id } = await api.startBulk(codeId);
+    setRun(await api.getRun(run_id));
+  }, []);
+
+  /** Resumes an interrupted bulk run on the same row; throws the api error. */
+  const resume = useCallback(async (runId: number) => {
+    await api.resumeRun(runId);
+    setRun(await api.getRun(runId));
+  }, []);
+
+  return { run, error, start, startBulk, resume };
 }

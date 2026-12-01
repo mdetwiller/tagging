@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorDetail, errorStatus } from "./lib/api";
-import type { Codebook, CodeOut, DriftSpend, EmbeddingStatus, Proposal, RunOverview } from "./lib/types";
+import type { BulkOverview, Codebook, CodeOut, DriftSpend, EmbeddingStatus, Proposal, RunOverview } from "./lib/types";
 import { useRun } from "./lib/useRun";
 import SetupPanel from "./components/SetupPanel";
 import RunControls from "./components/RunControls";
@@ -27,8 +27,9 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [runsFinished, setRunsFinished] = useState(0);
   const onRunFinished = useCallback(() => setRunsFinished((n) => n + 1), []);
-  const { run, error: runError, start: startRun } = useRun(onRunFinished);
+  const { run, error: runError, start: startRun, startBulk, resume: resumeBulk } = useRun(onRunFinished);
   const [overview, setOverview] = useState<RunOverview | null>(null);
+  const [bulkOverview, setBulkOverview] = useState<BulkOverview | null>(null);
   const [judgmentsChanged, setJudgmentsChanged] = useState(0);
   const onJudgmentsChanged = useCallback(() => setJudgmentsChanged((n) => n + 1), []);
   const [noteFlags, setNoteFlags] = useState<Record<number, boolean>>({});
@@ -130,6 +131,7 @@ export default function App() {
 
   useEffect(() => {
     api.runsOverview().then(setOverview, (err) => setLoadError(errorDetail(err)));
+    api.bulkOverview().then(setBulkOverview, (err) => setLoadError(errorDetail(err)));
   }, [runsFinished]);
 
   useEffect(() => {
@@ -182,6 +184,13 @@ export default function App() {
   const [keepSetup, setKeepSetup] = useState(false);
   if (setupIncomplete && !keepSetup) setKeepSetup(true);
   const selected = codebook ? findCode(codebook.codes, selectedCodeId) : null;
+  const codeNames = useMemo(
+    () =>
+      Object.fromEntries(
+        (codebook ? codebook.codes.flatMap((c) => [c, ...c.children]) : []).map((c) => [c.id, c.name])
+      ) as Record<number, string>,
+    [codebook]
+  );
   const activeCodes = useMemo(
     () => (codebook ? codebook.codes.flatMap((c) => [c, ...c.children]).filter((c) => c.status === "ACTIVE") : []),
     [codebook]
@@ -224,6 +233,7 @@ export default function App() {
           run={run}
           sampleSize={overview?.sample_size ?? null}
           pollError={runError}
+          codeNames={codeNames}
           onStartSample={startSample}
         />
         {spend && (
@@ -245,6 +255,7 @@ export default function App() {
             noteFlags={noteFlags}
             onNoteSaved={onNoteSaved}
             proposalCodeIds={proposalCodeIds}
+            bulkOverview={bulkOverview}
           />
         )}
       </aside>
@@ -259,6 +270,8 @@ export default function App() {
             run={run}
             onFindMore={startRun}
             onRescoreSample={rescoreSample}
+            onStartBulk={startBulk}
+            onResumeBulk={resumeBulk}
             onChanged={onJudgmentsChanged}
             onSessionEnd={onSessionEnd}
             onNoteSaved={onNoteSaved}

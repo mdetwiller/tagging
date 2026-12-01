@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorDetail } from "../lib/api";
-import type { Codebook, CodeOut, Proposal, ReviewData, Row, RowSource, RunStatus } from "../lib/types";
+import type { BulkState, Codebook, CodeOut, Proposal, ReviewData, Row, RowSource, RunStatus } from "../lib/types";
 import BulkBar from "./BulkBar";
+import BulkTaggingPanel from "./BulkTaggingPanel";
 import FamilyNote from "./FamilyNote";
 import ProposalPanel, { type DriftState } from "./ProposalPanel";
 
@@ -21,6 +22,10 @@ interface Props {
   onFindMore: (codeId: number) => Promise<void>;
   /** Judges the code's current sample highlights again, for this code only. */
   onRescoreSample: (codeId: number) => Promise<void>;
+  /** Starts a bulk run for the code; throws the api error (e.g. a 409 while locked). */
+  onStartBulk: (codeId: number) => Promise<void>;
+  /** Resumes an interrupted bulk run; throws the api error. */
+  onResumeBulk: (runId: number) => Promise<void>;
   /** Called after any judgment or status change, so the code list can refresh agreement. */
   onChanged: () => void;
   /** Ends a review session: "Done reviewing", or leaving the code after enough new judgments. */
@@ -58,6 +63,7 @@ const SOURCE_LABELS: Record<RowSource, { label: string; title: string }> = {
   sample: { label: "sample", title: "From the latest sample run" },
   search: { label: "search", title: "A similarity pick from Find more" },
   random: { label: "random", title: "A random pick from Find more" },
+  bulk: { label: "bulk", title: "From the code's bulk run" },
 };
 
 function formatNumber(x: number | null, digits = 2): string {
@@ -72,6 +78,8 @@ export default function ReviewPane({
   run,
   onFindMore,
   onRescoreSample,
+  onStartBulk,
+  onResumeBulk,
   onChanged,
   onSessionEnd,
   onNoteSaved,
@@ -99,6 +107,8 @@ export default function ReviewPane({
   const [scrollTarget, setScrollTarget] = useState<{ id: number } | null>(null);
   const [flagMessage, setFlagMessage] = useState<string | null>(null);
   const [justMarked, setJustMarked] = useState<Map<number, JustMarked>>(new Map());
+  const [bulk, setBulk] = useState<BulkState | null>(null);
+  const [bulkError, setBulkError] = useState<string | null>(null);
 
   useEffect(() => {
     if (scrollTarget === null) return;
@@ -139,13 +149,32 @@ export default function ReviewPane({
     );
   }, [codeId]);
 
+  // Judgments move the unlock and edits can make the results stale, so this refetches with the review.
+  const bulkRequestRef = useRef(0);
+  const fetchBulk = useCallback(() => {
+    const request = ++bulkRequestRef.current;
+    return api.bulkState(codeId).then(
+      (b) => {
+        if (request !== bulkRequestRef.current) return;
+        setBulk(b);
+        setBulkError(null);
+      },
+      (err) => {
+        if (request === bulkRequestRef.current) setBulkError(errorDetail(err));
+      }
+    );
+  }, [codeId]);
+
   useEffect(() => {
     const requests = requestRef;
+    const bulkRequests = bulkRequestRef;
     fetchReview();
+    fetchBulk();
     return () => {
       requests.current++;
+      bulkRequests.current++;
     };
-  }, [fetchReview, codebook, refreshKey]);
+  }, [fetchReview, fetchBulk, codebook, refreshKey]);
 
   /** `judged` is the code and highlights of a judgment just written, or null for a status change. */
   const afterChange = useCallback(
@@ -153,10 +182,10 @@ export default function ReviewPane({
       if (judged && judged.codeId === codeId) {
         setSessionJudged((prev) => new Set([...prev, ...judged.highlightIds]));
       }
-      await fetchReview();
+      await Promise.all([fetchReview(), fetchBulk()]);
       onChanged();
     },
-    [codeId, fetchReview, onChanged]
+    [codeId, fetchReview, fetchBulk, onChanged]
   );
 
   async function markFacilitator(row: Row, section: Section, index: number) {
@@ -190,6 +219,20 @@ export default function ReviewPane({
     } finally {
       setStartingFindMore(false);
     }
+  }
+
+  async function startBulk(id: number) {
+    await onStartBulk(id);
+    await fetchBulk();
+  }
+
+  async function resumeBulk(runId: number) {
+    await onResumeBulk(runId);
+    await fetchBulk();
+  }
+
+  async function cancelBulk(runId: number) {
+    await api.cancelRun(runId);
   }
 
   function showDisagreements(ids: number[]) {
@@ -240,6 +283,8 @@ export default function ReviewPane({
   const findingMore = anyRunning && run?.scope_code_id === codeId;
   const rescoring = anyRunning && run?.summary?.rescore_of != null && run.summary.code_id === codeId;
   const findMoreCount = data.find_more_run_ids.length;
+  const bulkDone = bulk?.state === "done";
+  const liveBulk = run?.summary?.kind === "bulk" && run.summary.code_id === codeId ? run : null;
   const otherCodes = activeCodes.filter((c) => c.id !== codeId);
   const rowProps = {
     codeId,
@@ -276,8 +321,14 @@ export default function ReviewPane({
           <div className="find-more">
             <button
               onClick={() => findMore()}
-              disabled={startingFindMore || anyRunning}
-              title={anyRunning && !findingMore ? "Another run is running" : undefined}
+              disabled={startingFindMore || anyRunning || bulkDone}
+              title={
+                bulkDone
+                  ? "every highlight already has a Jev call"
+                  : anyRunning && !findingMore
+                    ? "Another run is running"
+                    : undefined
+              }
             >
               Find more for this code
             </button>{" "}
@@ -307,6 +358,16 @@ export default function ReviewPane({
             )}
             {findMoreError && <p className="error">{findMoreError}</p>}
           </div>
+          <BulkTaggingPanel
+            codeId={codeId}
+            state={bulk}
+            run={liveBulk ?? bulk?.run ?? null}
+            anyRunning={anyRunning}
+            onStart={startBulk}
+            onCancel={cancelBulk}
+            onResume={resumeBulk}
+          />
+          {bulkError && <p className="error">{bulkError}</p>}
         </div>
         <div className="session">
           <span title="Highlights judged since this code was opened">{sessionCount} judged this session</span>
