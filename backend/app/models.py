@@ -212,3 +212,19 @@ class CodebookVersion(Base):
     restored_version_id = Column(Integer)  # for before_restore: the version being restored
     created_by = Column(Integer, nullable=False)
     created_at = Column(DateTime, nullable=False, default=_now)
+
+
+class CodeCompletion(Base):
+    """A code's sign-off history: completed, reopened or a dismissed correction flag. Rows are
+    never deleted; the newest row per code is the current state."""
+
+    __tablename__ = "code_completion"
+
+    id = Column(Integer, primary_key=True)
+    code_id = Column(Integer, ForeignKey("code.id"), nullable=False, index=True)
+    action = Column(String, nullable=False)  # completed | reopened | flag_dismissed
+    note = Column(Text)
+    spot_check = Column(JSON)
+    bulk_run_id = Column(Integer, ForeignKey("search_run.id"))
+    created_by = Column(Integer, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=_now)

@@ -51,3 +51,13 @@ topics:  # scripts/suggest_topics.py
   turn_tolerance_seconds: 0.5  # slack when matching a highlight's edges to speaker turns
   timeout_seconds: 300  # per OpenAI call
   dir: data/topics  # TAGGING_TOPICS_DIR overrides
+
+bulk:  # bulk tagging: one code asked about every highlight
+  judgments_after_refinement: 5  # distinct highlights judged after the latest refinement to unlock
+  clean_streak: 5  # most recent verdicts matching Jev's call, since the last change, to unlock
+  agreement_warn_below: 0.75  # percent match (0-1) on post-refinement judgments; warns, never blocks
+  spot_check_above: 10  # spot-check: random highlights at or above the threshold
+  spot_check_below: 10  # spot-check: random highlights within spot_check_band below the threshold
+  spot_check_band: 0.15
+  correction_warn_at: 3  # corrections on a bulk-tagged code before the flag turns to a warning
+  page_size: 50  # highlights per page in the Bulk view
