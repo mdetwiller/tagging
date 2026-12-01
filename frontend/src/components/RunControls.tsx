@@ -13,6 +13,7 @@ interface Props {
 
 function describe(run: RunStatus): string {
   const kind = run.summary?.kind;
+  if (kind === "sample" && run.summary?.rescore_of != null) return `sample rerun, code ${run.summary.code_id}`;
   if (kind === "sample") return "sample";
   if (kind === "find_more" || run.scope_code_id !== null) return `find more, code ${run.scope_code_id}`;
   return "all codes";

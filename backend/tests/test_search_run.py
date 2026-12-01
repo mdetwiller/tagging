@@ -607,3 +607,87 @@ def test_post_run_unknown_or_retired_code(emb_dir, codes):
 def test_get_unknown_run_404():
     with TestClient(app) as c:
         assert c.get("/runs/10000000").status_code == 404
+
+
+# Sample reruns for one code
+
+
+def _rescore(sessions, code_id: int, client) -> SearchRun:
+    db_c, db_t = sessions
+    rescore_of = judgments.latest_sample_run_id(db_t, code_id)
+    run_id = search_run.create_run(db_t, code_id, rescore_of=rescore_of)
+    search_run.run_search(db_c, db_t, run_id, client, random.Random(0))
+    db_t.expire_all()
+    return db_t.get(SearchRun, run_id)
+
+
+def test_rescore_asks_one_code_on_the_same_highlights(codes, sessions, highlight_ids, concurrency, sample_size):
+    a, b = codes["A"], codes["B"]
+    db_t = sessions[1]
+    first = _run(sessions, None, FakeJev(lambda h, c: 0.1), rank=None)
+    sampled = search_run.sample_highlight_ids(db_t, first.id, a)
+    human = sampled[0]
+    db_t.add(Coding(code_id=a, highlight_id=human, conversation_id=1, status="applied",
+                    is_ai_generated=False, created_by=101))
+    db_t.commit()
+
+    client = FakeJev(lambda h, c: 0.9)
+    run = _rescore(sessions, a, client)
+    assert run.status == "done" and run.scope_code_id is None
+    assert run.summary["kind"] == "sample" and run.summary["rescore_of"] == first.id
+    assert all(set(body["questions"]) == {f"c{a}"} for body in client.bodies)
+    assert [body["state"]["highlight"]["id"] for body in client.bodies] == sampled
+    assert search_run.sample_highlight_ids(db_t, run.id, a) == sampled
+    assert run.summary["codes"] == {str(a): {"positives": 11, "tries": 12, "few": False}}
+
+    # A becomes the rerun's code; B keeps the first sample, and the human verdict stays.
+    assert judgments.latest_sample_run_id(db_t, a) == run.id
+    assert judgments.latest_sample_run_id(db_t, b) == first.id
+    latest = judgments.latest_by_pair(db_t, [a], [human])[(a, human)]
+    assert latest.ai_probability == 0.9
+    assert db_t.scalars(
+        select(Coding.status).where(Coding.code_id == a, Coding.highlight_id == human, Coding.is_ai_generated.is_(False))
+    ).all() == ["applied"]
+
+
+def test_rescore_skips_facilitator_turns(codes, sessions, highlight_ids, concurrency, sample_size):
+    from app.models import HighlightMark
+
+    a = codes["A"]
+    db_t = sessions[1]
+    first = _run(sessions, None, FakeJev(lambda h, c: 0.1), rank=None)
+    sampled = search_run.sample_highlight_ids(db_t, first.id, a)
+    db_t.add(HighlightMark(highlight_id=sampled[0], kind="facilitator", active=True, created_by=101))
+    db_t.commit()
+    client = FakeJev(lambda h, c: 0.9)
+    try:
+        _rescore(sessions, a, client)
+    finally:
+        db_t.add(HighlightMark(highlight_id=sampled[0], kind="facilitator", active=False, created_by=101))
+        db_t.commit()
+    assert [body["state"]["highlight"]["id"] for body in client.bodies] == sampled[1:]
+
+
+def test_post_rescore_needs_a_sample_and_a_code(emb_dir, codes):
+    with TestClient(app) as c:
+        missing_code = c.post("/runs", json={"rescore_sample": True})
+        no_sample = c.post("/runs", json={"code_id": codes["A"], "rescore_sample": True})
+    assert missing_code.status_code == 400
+    assert no_sample.status_code == 409 and "no sample" in no_sample.json()["detail"]
+
+
+def test_post_rescore_in_background(emb_dir, codes, highlight_ids, monkeypatch, concurrency, sample_size):
+    a, b = codes["A"], codes["B"]
+    client = FakeJev(lambda h, c: 0.0)
+    monkeypatch.setattr(search_run, "HttpJevClient", lambda: client)
+    with TestClient(app) as c:
+        first = c.post("/runs", json={}).json()["run_id"]
+        _finish(first)
+        resp = c.post("/runs", json={"code_id": a, "rescore_sample": True})
+        assert resp.status_code == 202, resp.text
+        run_id = resp.json()["run_id"]
+        _finish(run_id)
+        overview = c.get("/runs/overview").json()
+    assert overview["samples"][str(a)]["run_id"] == run_id
+    assert overview["samples"][str(b)]["run_id"] == first
+    assert str(a) not in overview["find_more"]

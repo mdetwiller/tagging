@@ -99,10 +99,12 @@ export const api = {
   embeddingStatus: () => request<EmbeddingStatus>("/embeddings/status"),
   embed: () => request<EmbedResult>("/embeddings", { method: "POST", body: JSON.stringify({ confirm: true }) }),
 
-  startRun: (codeId?: number) =>
+  startRun: (codeId?: number, rescoreSample = false) =>
     request<RunStarted>("/runs", {
       method: "POST",
-      body: JSON.stringify(codeId === undefined ? {} : { code_id: codeId }),
+      body: JSON.stringify(
+        codeId === undefined ? {} : rescoreSample ? { code_id: codeId, rescore_sample: true } : { code_id: codeId }
+      ),
     }),
   latestRun: () => request<RunStatus>("/runs/latest"),
   runsOverview: () => request<RunOverview>("/runs/overview"),

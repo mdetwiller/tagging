@@ -40,9 +40,10 @@ export function useRun(onFinished: () => void) {
     };
   }, [runId, running, onFinished]);
 
-  /** Starts a sample run (no code) or a find-more run; throws the api error (e.g. a 409). */
-  const start = useCallback(async (codeId?: number) => {
-    const { run_id } = await api.startRun(codeId);
+  /** Starts a sample run (no code), a find-more run, or (rescoreSample) a rerun of the code's
+   * current sample for that code only; throws the api error (e.g. a 409). */
+  const start = useCallback(async (codeId?: number, rescoreSample = false) => {
+    const { run_id } = await api.startRun(codeId, rescoreSample);
     setRun(await api.getRun(run_id));
   }, []);
 
