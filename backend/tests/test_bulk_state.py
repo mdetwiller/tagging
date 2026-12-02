@@ -195,6 +195,17 @@ def test_overview_unlock_for_stale_codes(db, db_c, codes, monkeypatch):  # noqa:
     assert (entry["state"], entry["unlocked"]) == ("stale", True)
 
 
+def test_overview_totals_split_at_threshold_and_hidden_when_stale(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    _bulk_with(db, a, highlights, [0.9, 0.6, 0.2], total=4, answered=3)
+    assert bulk_state.overview(db, db_c)[str(a)]["totals"] == {"above": 2, "below": 1, "unanswered": 1}
+    db.add(CodeRules(code_id=a, include=["x"], exclude=[], source="proposal"))
+    db.commit()
+    db.expire_all()
+    entry = bulk_state.overview(db, db_c)[str(a)]
+    assert (entry["state"], entry["totals"]) == ("stale", None)
+
+
 def test_corrections_baseline_is_first_finish(db, db_c, codes, highlights):  # noqa: F811
     a = codes["A"]
     run_id = _bulk_with(db, a, highlights, [0.9, 0.9], total=3, answered=2)
@@ -336,6 +347,7 @@ def test_warn_at_config(db, db_c, codes, highlights, monkeypatch):  # noqa: F811
     assert _state(db, db_c, a)["corrections"]["warn"] is True
     assert bulk_state.overview(db, db_c)[str(a)] == {
         "state": "done", "unlocked": False, "corrections": 2, "warn": True, "complete": False,
+        "totals": {"above": 2, "below": 0, "unanswered": 0},
     }
 
 
@@ -352,6 +364,7 @@ def test_overview_matches_state(db, db_c, codes, highlights, client, unlocked): 
             "state": s["state"], "unlocked": s["state"] in ("ready", "stale") and s["unlock"]["unlocked"],
             "corrections": s["corrections"]["count"],
             "warn": s["corrections"]["warn"], "complete": s["complete"],
+            "totals": s["totals"] if s["state"] != "stale" else None,
         }
         assert body[str(code_id)] == expected
     assert body[str(a)]["corrections"] == 1

@@ -318,12 +318,16 @@ function CodeRow({
             onClick={() => onOpenCorrections(code.id)}
             title="Verdicts that overturned Jev's call; click to list them"
           >
-            ⚑ {bulk.corrections} corrections since bulk run
+            ⚑ {bulk.corrections} {bulk.corrections === 1 ? "correction" : "corrections"} since bulk run
           </button>
         )}
         <span className="stats">
-          {progress.sample && (
-            <span title="Positives / highlights judged in the current sample run">
+          {bulk?.totals && bulk.state !== "running" ? (
+            <span title="Highlights the bulk run tagged (at or above the threshold) / highlights Jev answered">
+              {bulk.totals.above.toLocaleString()} tagged / {(bulk.totals.above + bulk.totals.below).toLocaleString()}
+            </span>
+          ) : progress.sample && (
+            <span title="Jev's positives / highlights Jev answered in the current sample run">
               {progress.sample.positives}/{progress.sample.tries}
               {progress.sample.few && (
                 <span className="warn" title="Few positives in the sample">

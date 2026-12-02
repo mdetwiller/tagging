@@ -422,6 +422,8 @@ export interface BulkOverviewEntry {
   corrections: number;
   warn: boolean;
   complete: boolean;
+  /** The current bulk run's totals at the code's threshold; null without a current run. */
+  totals: BulkTotals | null;
 }
 
 /** GET /bulk/overview: every active code of the current codebook, keyed by code id. */

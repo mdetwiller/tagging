@@ -126,7 +126,7 @@ restored when the note is reopened. The export carries the current non-empty not
 ## Test
 
 ```
-cd backend && .venv/bin/python -m pytest -q        # 348 tests, about 21 s
+cd backend && .venv/bin/python -m pytest -q        # 349 tests, about 30 s
 cd frontend && npx tsc -b --noEmit && npm run lint && npm run build
 ```
 

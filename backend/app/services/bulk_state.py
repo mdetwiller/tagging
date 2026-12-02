@@ -239,9 +239,10 @@ def state(db_t: Session, db_c: Session, code_id: int) -> dict:
 
 
 def overview(db_t: Session, db_c: Session) -> dict[str, dict]:
-    """Code id (as a string) -> {state, unlocked, corrections, warn, complete} for every active
-    code of the current codebook. `unlocked` is computed only with no current bulk run (locked,
-    ready or stale) and is false otherwise. Verdicts for all codes and completion rows load in one query each; runs are
+    """Code id (as a string) -> {state, unlocked, corrections, warn, complete, totals} for every
+    active code of the current codebook. `unlocked` is computed only with no current bulk run
+    (locked, ready or stale) and is false otherwise. `totals` are the current run's, as in
+    state(); null without a current run, so a stale run's old totals don't show in the list. Verdicts for all codes and completion rows load in one query each; runs are
     small per-code reads."""
     codes = embeddings.current_active_codes(db_t)
     newest = search_run.newest_bulk_runs(db_t)
@@ -262,6 +263,7 @@ def overview(db_t: Session, db_c: Session) -> dict[str, dict]:
             "corrections": summary["count"],
             "warn": summary["warn"],
             "complete": code.id in complete,
+            "totals": _totals(db_t, code, current, facilitator),
         }
     return out
 
