@@ -27,7 +27,7 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [runsFinished, setRunsFinished] = useState(0);
   const onRunFinished = useCallback(() => setRunsFinished((n) => n + 1), []);
-  const { run, error: runError, start: startRun, startBulk, resume: resumeBulk } = useRun(onRunFinished);
+  const { run, error: runError, start: startRun, startBulk, resume: resumeBulk, refresh: refreshRun } = useRun(onRunFinished);
   const [overview, setOverview] = useState<RunOverview | null>(null);
   const [bulkOverview, setBulkOverview] = useState<BulkOverview | null>(null);
   // The code whose corrections list the code list's flag asked for, numbered per click.
@@ -178,9 +178,9 @@ export default function App() {
 
   const onProposalDecided = useCallback(
     async (codeId: number) => {
-      await Promise.all([refreshAll(), refreshProposals(codeId)]);
+      await Promise.all([refreshAll(), refreshProposals(codeId), refreshRun()]);
     },
-    [refreshAll, refreshProposals]
+    [refreshAll, refreshProposals, refreshRun]
   );
 
   // A restore can change any code, so every loaded code's proposals are refetched for their stale marks.

@@ -53,11 +53,20 @@ export function useRun(onFinished: () => void) {
     setRun(await api.getRun(run_id));
   }, []);
 
+  /** Loads the newest run, for one started elsewhere (the rerun after accepting a proposal). */
+  const refresh = useCallback(async () => {
+    try {
+      setRun(await api.latestRun());
+    } catch (err) {
+      if (errorStatus(err) !== 404) setError(errorDetail(err));
+    }
+  }, []);
+
   /** Resumes an interrupted bulk run on the same row; throws the api error. */
   const resume = useCallback(async (runId: number) => {
     await api.resumeRun(runId);
     setRun(await api.getRun(runId));
   }, []);
 
-  return { run, error, start, startBulk, resume };
+  return { run, error, start, startBulk, resume, refresh };
 }

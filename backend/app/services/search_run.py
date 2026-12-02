@@ -192,17 +192,24 @@ def run_kind(scope_code_id: int | None) -> str:
 
 
 def create_run(
-    db_t: Session, scope_code_id: int | None, rescore_of: int | None = None, bulk: bool = False
+    db_t: Session,
+    scope_code_id: int | None,
+    rescore_of: int | None = None,
+    bulk: bool = False,
+    after_proposal: int | None = None,
 ) -> int:
     """With rescore_of (a sample run id), creates a sample rerun for the one code scope_code_id:
     stored with no scope code and kind "sample", so it becomes that code's current sample and
     no other code's. With bulk, creates a bulk run for scope_code_id: no scope code, kind
-    "bulk", the code in summary["code_id"]."""
+    "bulk", the code in summary["code_id"]. With after_proposal too, the rerun skips highlights
+    with a human verdict for the code and records the accepted proposal's id."""
     if bulk:
         summary = {"kind": BULK, "code_id": scope_code_id}
         scope_code_id = None
     elif rescore_of is not None:
         summary = {"kind": SAMPLE, "code_id": scope_code_id, "rescore_of": rescore_of}
+        if after_proposal is not None:
+            summary.update(skip_judged=True, after_proposal=after_proposal)
         scope_code_id = None
     else:
         summary = {"kind": run_kind(scope_code_id)}
@@ -406,7 +413,12 @@ def _sample(db_c: Session, db_t: Session, run_id: int, client: JevClient, rng: r
 
 
 def sample_highlight_ids(db_t: Session, run_id: int, code_id: int) -> list[int]:
-    """The highlights a sample run answered for the code, in judging order."""
+    """The highlights a sample run answered for the code, in judging order. A rerun that
+    skipped judged highlights stands for its whole source sample, so those highlights stay in
+    the review and in later reruns."""
+    summary = (db_t.get(SearchRun, run_id).summary or {})
+    if summary.get("skip_judged") and summary.get("rescore_of") is not None:
+        return sample_highlight_ids(db_t, summary["rescore_of"], code_id)
     return list(
         dict.fromkeys(
             db_t.scalars(
@@ -422,14 +434,20 @@ def _rescore_sample(
     db_c: Session, db_t: Session, run_id: int, code: int, rescore_of: int, client: JevClient
 ) -> None:
     """Asks Jev about one code only, on the highlights sample run `rescore_of` answered for it,
-    under the code's current definition, rules and examples. Human judgments are untouched."""
+    under the code's current definition, rules and examples. Human judgments are untouched.
+    A rerun started by an accepted proposal (summary skip_judged) leaves out highlights with a
+    human verdict for the code."""
     cfg = get_config().search
+    flags = {
+        k: v for k, v in (db_t.get(SearchRun, run_id).summary or {}).items() if k in ("skip_judged", "after_proposal")
+    }
 
     def summarize(j: _Judging) -> dict:
         return {
             "kind": SAMPLE,
             "code_id": code,
             "rescore_of": rescore_of,
+            **flags,
             "codes": {
                 str(code): {
                     "positives": j.positives[code],
@@ -446,6 +464,9 @@ def _rescore_sample(
         judging = _Judging(db_c, db_t, run_id, client, pool, [code], summarize, only_code_ids=[code])
         allowed = set(judging.all_ids)
         sample = [h for h in sample_highlight_ids(db_t, rescore_of, code) if h in allowed]
+        if flags.get("skip_judged"):
+            judged = _judged_ids(db_t, code)
+            sample = [h for h in sample if h not in judged]
         size = max(1, cfg.jev_concurrency)
         for start in range(0, len(sample), size):
             judging.judge_batch(sample[start : start + size])
@@ -698,6 +719,36 @@ def start_run(scope_code_id: int | None, rescore_sample: bool = False) -> int:
                 run_id = create_run(db_t, scope_code_id)
         _launch(run_id)
     return run_id
+
+
+def _judged_ids(db_t: Session, code_id: int) -> set[int]:
+    """Highlights whose newest row for the code is or follows a human verdict."""
+    from .judgments import latest_by_pair
+
+    return {hid for (_, hid), latest in latest_by_pair(db_t, [code_id]).items() if latest.human is not None}
+
+
+def start_rerun_after_accept(code_id: int, proposal_id: int) -> dict:
+    """After a proposal changed the code's name, definition or rules: reruns the code's current
+    sample for that code, skipping highlights with a human verdict (an accepted test already
+    re-asked those). Returns {"started": True, "run_id"} or {"started": False, "reason"}; never
+    raises a conflict, because the accept has already been saved."""
+    with _start_lock:
+        with TaggingSession() as db_t:
+            try:
+                rescore_of = _check_can_rescore(db_t, code_id)
+            except (RunConflict, ScopeCodeNotFound) as exc:
+                return {"started": False, "reason": str(exc)}
+            judged = _judged_ids(db_t, code_id)
+            facilitator = marks.facilitator_ids(db_t)
+            left = [
+                h for h in sample_highlight_ids(db_t, rescore_of, code_id) if h not in judged and h not in facilitator
+            ]
+            if not left:
+                return {"started": False, "reason": "Every highlight in the code's sample has a verdict."}
+            run_id = create_run(db_t, code_id, rescore_of=rescore_of, after_proposal=proposal_id)
+        _launch(run_id)
+    return {"started": True, "run_id": run_id, "highlights": len(left)}
 
 
 def _launch(run_id: int, bulk: bool = False) -> None:

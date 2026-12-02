@@ -304,6 +304,10 @@ function SuggestedProposal({ proposal, onUpdated, onRefresh, onDecided, onNotice
         notes.push("Agreement still uses the earlier calls, because what you accepted differs from what was tested.");
       if (chosen.includes("name") || chosen.includes("definition"))
         notes.push("The code's query needs a new embedding before Find more works for it.");
+      const resample = accepted.resample;
+      if (resample?.started)
+        notes.push(`Rerunning the sample's ${resample.highlights} unjudged highlights under the new wording.`);
+      else if (resample) notes.push(`The sample was not rerun: ${resample.reason}`);
       onNotice(notes.join(" "));
       await onDecided();
     });

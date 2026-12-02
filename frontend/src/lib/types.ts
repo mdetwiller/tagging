@@ -256,7 +256,14 @@ export interface ProposalAIMetadata {
 
 /** POST /codes/{id}/drift, GET /codes/{id}/proposals (newest first), GET /proposals/{id}, and
  * the accept, dismiss and rollback routes. */
+/** Set only on POST /proposals/{id}/accept: the sample rerun started for a name, definition
+ * or rules change (null for other parts). */
+export type Resample =
+  | { started: true; run_id: number; highlights: number }
+  | { started: false; reason: string };
+
 export interface Proposal {
+  resample?: Resample | null;
   id: number;
   code_id: number;
   status: ProposalStatus;
