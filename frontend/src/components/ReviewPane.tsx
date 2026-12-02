@@ -489,6 +489,7 @@ export default function ReviewPane({
         onRefresh={() => onProposalsRefresh(codeId)}
         onDecided={() => onProposalDecided(codeId)}
         onShowDisagreements={showDisagreements}
+        onJudged={afterChange}
       />
       {flagMessage && <p className="muted">{flagMessage}</p>}
       {showBulkView && bulk && (

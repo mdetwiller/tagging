@@ -569,6 +569,16 @@ select {
   margin-bottom: 6px;
 }
 
+.outlier-actions {
+  display: flex;
+  gap: 6px;
+  margin: 2px 0 6px;
+}
+
+.outlier-actions button[aria-pressed="true"] {
+  font-weight: 600;
+}
+
 .outlier-text {
   margin: 0;
   white-space: pre-wrap;
