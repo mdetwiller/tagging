@@ -145,15 +145,17 @@ export default function ReviewPane({
   }, [scrollTarget]);
 
   // App remounts this component per code (key={codeId}), so unmounting means leaving the code.
-  const sessionRef = useRef({ codeId, count: 0, onSessionEnd });
+  const sessionRef = useRef({ codeId, count: 0, onSessionEnd, bulkRunning: false });
+  const bulkRunning = bulk?.state === "running";
   useEffect(() => {
-    sessionRef.current = { codeId, count: sessionCount, onSessionEnd };
-  }, [codeId, sessionCount, onSessionEnd]);
+    sessionRef.current = { codeId, count: sessionCount, onSessionEnd, bulkRunning };
+  }, [codeId, sessionCount, onSessionEnd, bulkRunning]);
   useEffect(() => {
     const session = sessionRef;
     return () => {
-      const { codeId: id, count, onSessionEnd: end } = session.current;
-      if (count >= SESSION_END_MIN_JUDGMENTS) end(id, count);
+      const { codeId: id, count, onSessionEnd: end, bulkRunning: running } = session.current;
+      // Leaving a code mid bulk run is checking on the run, not ending a review.
+      if (count >= SESSION_END_MIN_JUDGMENTS && !running) end(id, count);
     };
   }, []);
 

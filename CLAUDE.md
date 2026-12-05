@@ -94,5 +94,5 @@ Milestones 1 and 2 (drift proposals), highlight marks (facilitator turns, stars)
 | `README.md` | Setup, first use, measured Jev cost, recorded deviations. |
 | `ai-sensemaking-prototype/` | Cortico reference code. Gitignored; never modify it. |
 
-- **Drift check:** `onSessionEnd(codeId, count)` from `frontend/src/components/ReviewPane.tsx` (`count` = distinct highlights judged for that code in the session; fires on "Done reviewing" or on leaving after `SESSION_END_MIN_JUDGMENTS = 5`) calls `api.drift` in `App.tsx`, fire-and-forget with at most one request in flight per code. Proposals live in App state per code; the review shows them in `components/ProposalPanel.tsx`.
+- **Drift check:** `onSessionEnd(codeId, count)` from `frontend/src/components/ReviewPane.tsx` (`count` = distinct highlights judged for that code in the session; fires on "Done reviewing" or on leaving after `SESSION_END_MIN_JUDGMENTS = 5`, except while the code's bulk run is running) calls `api.drift` in `App.tsx`, fire-and-forget with at most one request in flight per code. Proposals live in App state per code; the review shows them in `components/ProposalPanel.tsx`.
 - **Git:** the remote is `github.com/mdetwiller/tagging` (public). Commit on a branch, never on `main`; never push, open a PR or merge without the user asking, and only merge PRs this session opened.
