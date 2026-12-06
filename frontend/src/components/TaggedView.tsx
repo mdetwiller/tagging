@@ -63,7 +63,7 @@ export function TaggedCorrections({ codeId, threshold, onRowChanged, onDismissed
         them never forces a rerun.
       </p>
       {rows === null && !error && <p className="muted">Loading…</p>}
-      {rows?.length === 0 && <p className="muted">No corrections.</p>}
+      {rows?.length === 0 && <p className="muted">No corrections left</p>}
       {rows?.map((row) => (
         <div key={row.highlight_id} className="tray-row">
           <div className="eyebrow">
@@ -89,6 +89,7 @@ interface Props {
   /** Drawn once per visit (ReviewPane); null while loading. */
   spotCheck: SpotCheck | null;
   spotCheckError: string | null;
+  onRetrySpotCheck: () => void;
   complete: boolean;
   onRowChanged: RowChanged;
 }
@@ -163,67 +164,36 @@ function Band({ label, hint, rows, empty, codeId, onChanged }: BandProps) {
 }
 
 /** The current bulk run's above-threshold highlights with no verdict, paged, opened in place. */
-function TaggedList({ codeId, page, onPage, skip, onChanged }: {
+function TaggedList({ data, codeId, onPage, skip, onChanged }: {
+  data: BulkHighlightsPage;
   codeId: number;
-  page: number;
   onPage: (page: number) => void;
   skip: Set<number>;
   onChanged: RowChanged;
 }) {
-  const [data, setData] = useState<BulkHighlightsPage | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    api.bulkHighlights(codeId, page).then(
-      (p) => {
-        if (!cancelled) {
-          setData(p);
-          setError(null);
-        }
-      },
-      (err) => {
-        if (!cancelled) setError(errorDetail(err));
-      }
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [codeId, page]);
-
-  function changed(next: Row, action: VerdictAction) {
-    setData((prev) => prev && { ...prev, rows: replaceRow(prev.rows, next) });
-    onChanged(next, action);
-  }
-
-  if (error) return <p className="error">{error}</p>;
-  if (!data) return <p className="muted">Loading…</p>;
   const pages = Math.max(1, Math.ceil(data.total / data.page_size));
   // A spot-checked highlight shows only in its band.
   const rows = data.rows.filter((r) => !skip.has(r.highlight_id));
   return (
     <div className="tagged-list">
-      <p className="muted">
-        {data.total.toLocaleString()} tagged by Jev and not yet judged.
-      </p>
       {rows.length === 0 ? (
         <p className="muted">Nothing on this page.</p>
       ) : (
         <ul className="spot-rows">
           {rows.map((r) => (
-            <SpotRow key={r.highlight_id} row={r} codeId={codeId} onChanged={changed} />
+            <SpotRow key={r.highlight_id} row={r} codeId={codeId} onChanged={onChanged} />
           ))}
         </ul>
       )}
       {pages > 1 && (
         <div className="tagged-pages">
-          <button className="btn-quiet" onClick={() => onPage(page - 1)} disabled={page === 0}>
+          <button className="btn-quiet" onClick={() => onPage(data.page - 1)} disabled={data.page === 0}>
             Previous
           </button>
           <span className="muted">
-            Page {page + 1} of {pages}
+            Page {data.page + 1} of {pages}
           </span>
-          <button className="btn-quiet" onClick={() => onPage(page + 1)} disabled={page + 1 >= pages}>
+          <button className="btn-quiet" onClick={() => onPage(data.page + 1)} disabled={data.page + 1 >= pages}>
             Next
           </button>
         </div>
@@ -234,23 +204,34 @@ function TaggedList({ codeId, page, onPage, skip, onChanged }: {
 
 /** A Tagged or Finished code's page under the header: a checklist that nudges but never gates,
  * the spot-check's score bands and below-threshold group, and the full tagged list on demand. */
-export default function TaggedView({ codeId, spotCheck, spotCheckError, complete, onRowChanged }: Props) {
+export default function TaggedView({ codeId, spotCheck, spotCheckError, onRetrySpotCheck, complete, onRowChanged }: Props) {
   const [listOpen, setListOpen] = useState(false);
   const [page, setPage] = useState(0);
-  const [aboveTotal, setAboveTotal] = useState<number | null>(null);
+  // Page 0 also gives the link its count, so one request serves both.
+  const [above, setAbove] = useState<BulkHighlightsPage | null>(null);
+  const [aboveError, setAboveError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    api.bulkHighlights(codeId, 0).then(
+    api.bulkHighlights(codeId, page).then(
       (p) => {
-        if (!cancelled) setAboveTotal(p.total);
+        if (cancelled) return;
+        setAbove(p);
+        setAboveError(null);
       },
-      () => {}
+      (err) => {
+        if (!cancelled) setAboveError(errorDetail(err));
+      }
     );
     return () => {
       cancelled = true;
     };
-  }, [codeId]);
+  }, [codeId, page]);
+
+  function aboveChanged(next: Row, action: VerdictAction) {
+    setAbove((prev) => prev && { ...prev, rows: replaceRow(prev.rows, next) });
+    onRowChanged(next, action);
+  }
 
   const bandsWithRows = spotCheck?.bands.filter((b) => b.rows.length > 0) ?? [];
   const bandsDone = spotCheck !== null && bandsWithRows.every((b) => judged(b.rows));
@@ -273,7 +254,14 @@ export default function TaggedView({ codeId, spotCheck, spotCheckError, complete
         {item(belowDone, "Judge at least 1 highlight below the threshold")}
         {item(complete, "Mark complete")}
       </div>
-      {spotCheckError && <p className="error">{spotCheckError}</p>}
+      {spotCheckError && (
+        <p className="error">
+          Spot-check: {spotCheckError}{" "}
+          <button className="link" onClick={onRetrySpotCheck}>
+            Try again
+          </button>
+        </p>
+      )}
       {spotCheck === null && !spotCheckError && <p className="muted">Loading spot-check…</p>}
       {spotCheck && (
         <>
@@ -300,10 +288,14 @@ export default function TaggedView({ codeId, spotCheck, spotCheckError, complete
       <div className="tagged-all">
         <button className="link" aria-expanded={listOpen} onClick={() => setListOpen((o) => !o)}>
           {listOpen
-            ? "Hide the tagged highlights"
-            : `See all ${aboveTotal === null ? "" : `${aboveTotal.toLocaleString()} `}tagged highlights`}
+            ? "Hide the tagged highlights you haven't judged"
+            : `See the ${above === null ? "" : `${above.total.toLocaleString()} `}tagged highlights you haven't judged`}
         </button>
-        {listOpen && <TaggedList codeId={codeId} page={page} onPage={setPage} skip={spotIds} onChanged={onRowChanged} />}
+        {listOpen && aboveError && <p className="error">{aboveError}</p>}
+        {listOpen && !aboveError && above === null && <p className="muted">Loading…</p>}
+        {listOpen && !aboveError && above !== null && (
+          <TaggedList data={above} codeId={codeId} onPage={setPage} skip={spotIds} onChanged={aboveChanged} />
+        )}
       </div>
     </div>
   );

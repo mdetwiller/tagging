@@ -84,6 +84,8 @@ export default function ReviewPane({
   const [spotCheck, setSpotCheck] = useState<SpotCheck | null>(null);
   const [spotCheckRunId, setSpotCheckRunId] = useState<number | null>(null);
   const [spotCheckError, setSpotCheckError] = useState<string | null>(null);
+  // Bumped by "Try again" after a failed spot-check fetch.
+  const [spotRetry, setSpotRetry] = useState(0);
   if (spotCheck !== null && bulk !== null && (bulk.state === "stale" || bulk.run?.id !== spotCheckRunId)) {
     setSpotCheck(null);
     setSpotCheckRunId(null);
@@ -178,7 +180,7 @@ export default function ReviewPane({
       cancelled = true;
       if (spotRequested.current === spotRunId) spotRequested.current = null;
     };
-  }, [codeId, spotRunId]);
+  }, [codeId, spotRunId, spotRetry]);
 
   /** A deck or below-threshold row changed: patch it in place, so the current card stays, and
    * refetch in the background for the unlock, the code list and the other sections. */
@@ -226,6 +228,11 @@ export default function ReviewPane({
     const shown = spotCheck ? [...spotCheck.bands.flatMap((b) => b.rows), ...spotCheck.below_threshold] : [];
     await api.markComplete(codeId, null, shown.map((r) => r.highlight_id));
     await bulkChanged();
+  }
+
+  function retrySpotCheck() {
+    setSpotCheckError(null);
+    setSpotRetry((n) => n + 1);
   }
 
   async function reopen() {
@@ -311,11 +318,18 @@ export default function ReviewPane({
           onResumeBulk={onResumeBulk}
           onBulkChanged={bulkChanged}
           onMarkComplete={markComplete}
+          markCompleteHint={
+            spotCheck !== null
+              ? null
+              : spotCheckError !== null
+                ? { disabled: false, title: "The spot-check didn't load, so no spot-check will be recorded." }
+                : { disabled: true, title: "Waiting for the spot-check to load" }
+          }
           onReopen={reopen}
           onToggleCorrections={() => setShowCorrections((open) => !open)}
           correctionsOpen={showCorrections}
         >
-          {!deckStage && showCorrections && overview.corrections > 0 && (
+          {!deckStage && showCorrections && (
             <TaggedCorrections
               codeId={codeId}
               threshold={code.threshold}
@@ -338,6 +352,7 @@ export default function ReviewPane({
           codeId={codeId}
           spotCheck={spotCheck}
           spotCheckError={spotCheckError}
+          onRetrySpotCheck={retrySpotCheck}
           complete={complete}
           onRowChanged={taggedRowChanged}
         />

@@ -32,6 +32,8 @@ interface Props {
   onBulkChanged: () => void | Promise<void>;
   /** Tagged: "Mark complete", the filled button. */
   onMarkComplete?: () => Promise<void>;
+  /** Holds "Mark complete" back (or explains it) while the spot-check it records is not loaded. */
+  markCompleteHint?: { disabled: boolean; title: string } | null;
   /** Finished: a quiet "Reopen" in its place. */
   onReopen?: () => Promise<void>;
   onToggleCorrections?: () => void;
@@ -138,6 +140,7 @@ export default function CodeHeader({
   onResumeBulk,
   onBulkChanged,
   onMarkComplete,
+  markCompleteHint,
   onReopen,
   onToggleCorrections,
   correctionsOpen,
@@ -286,7 +289,12 @@ export default function CodeHeader({
         <div className="ch-buttons">
           {driftButton(false)}
           {stage === "tagged" && bulkState === "done" && onMarkComplete && (
-            <button className="btn-primary" onClick={() => act(onMarkComplete)} disabled={busy}>
+            <button
+              className="btn-primary"
+              onClick={() => act(onMarkComplete)}
+              disabled={busy || (markCompleteHint?.disabled ?? false)}
+              title={markCompleteHint?.title}
+            >
               Mark complete
             </button>
           )}
