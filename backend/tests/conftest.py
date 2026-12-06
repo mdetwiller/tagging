@@ -36,3 +36,15 @@ def _no_live_jev(monkeypatch):
         raise RuntimeError("Tests never call the live Jev API; fake search_run.HttpJevClient.")
 
     monkeypatch.setattr(search_run, "HttpJevClient", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_embeddings(monkeypatch):
+    """An automatic re-embed a test didn't fake fails (and the code stays stale) instead of
+    calling OpenAI. Tests that need it to succeed set embeddings.OpenAIEmbeddingClient again."""
+    from app.services import embeddings
+
+    def refuse():
+        raise RuntimeError("Tests never call the live embeddings API; fake embeddings.OpenAIEmbeddingClient.")
+
+    monkeypatch.setattr(embeddings, "OpenAIEmbeddingClient", refuse)

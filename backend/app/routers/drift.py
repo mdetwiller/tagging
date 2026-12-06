@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from ..config import get_config
 from ..db import get_cortico_db, get_tagging_db
 from ..schemas import AcceptProposalRequest, DriftRequest
-from ..services import drift, search_run
+from ..services import drift, embeddings, search_run
 
 router = APIRouter(tags=["drift"])
 
@@ -88,6 +88,8 @@ def score(proposal_id: int) -> dict:
 
 # Parts that change the question Jev is asked; a threshold change only re-splits the answers.
 RESAMPLE_PARTS = {"name", "definition", "rules"}
+# Parts that change the code's embedding query text (embeddings.code_query_text).
+QUERY_PARTS = {"name", "definition"}
 
 
 @router.post("/proposals/{proposal_id}/accept")
@@ -99,6 +101,8 @@ def accept(proposal_id: int, body: AcceptProposalRequest, db: Session = Depends(
     reports it in `resample`: {started, run_id, highlights} or {started: false, reason}."""
     values = body.values.model_dump(exclude_unset=True) if body.values else None
     out = _decide(db, lambda: drift.accept(db, proposal_id, list(body.parts), values))
+    if set(body.parts) & QUERY_PARTS:
+        embeddings.reembed_after_change(db, [out["code_id"]])
     out["resample"] = None
     if set(body.parts) & RESAMPLE_PARTS:
         out["resample"] = search_run.start_rerun_after_accept(out["code_id"], proposal_id)
@@ -114,7 +118,10 @@ def dismiss(proposal_id: int, db: Session = Depends(get_tagging_db)) -> dict:
 def rollback(proposal_id: int, db: Session = Depends(get_tagging_db)) -> dict:
     """Restores the code's values from before its newest accepted proposal. 409 when a field
     the proposal applied has been changed since, or a proposal for the code is being scored."""
-    return _decide(db, lambda: drift.rollback(db, proposal_id))
+    out = _decide(db, lambda: drift.rollback(db, proposal_id))
+    if QUERY_PARTS & set(out["applied"] or {}):
+        embeddings.reembed_after_change(db, [out["code_id"]])
+    return out
 
 
 def _decide(db: Session, action) -> dict:

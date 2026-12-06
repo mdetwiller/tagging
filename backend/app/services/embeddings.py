@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from typing import Protocol
 
@@ -19,6 +20,8 @@ OPENAI_BATCH = 256
 # Each kind is a vector file plus an id file whose order matches the vector rows.
 HIGHLIGHTS = ("highlights.npy", "highlight_ids.json")
 CODES = ("codes.npy", "code_ids.json")
+
+log = logging.getLogger(__name__)
 
 
 class EmbeddingClient(Protocol):
@@ -222,6 +225,34 @@ def embed_all(db_c: Session, db_t: Session, client: EmbeddingClient) -> dict:
         db_t.commit()
 
     return {"tokens_used": tokens_used}
+
+
+def embed_codes(db_t: Session, client: EmbeddingClient, code_ids: list[int]) -> int:
+    """Embeds the query of each given code (unknown ids are skipped) and clears its
+    query_stale. Code vectors are stored apart from the highlight matrix, so this works before
+    the first full embed. Returns the tokens used."""
+    codes = [c for c in (db_t.get(Code, cid) for cid in dict.fromkeys(code_ids)) if c is not None]
+    if not codes:
+        return 0
+    vectors, tokens = client.embed(_code_texts(db_t, codes))
+    _merge(CODES, [c.id for c in codes], _normalise(vectors))
+    for code in codes:
+        code.query_stale = False
+    db_t.commit()
+    return tokens
+
+
+def reembed_after_change(db_t: Session, code_ids: list[int]) -> None:
+    """Re-embeds the queries of codes whose name or definition just changed (a small paid call
+    the researcher approved without a prompt). Call only after the change has committed. Never
+    raises: on any failure the codes stay query_stale, so a find-more run gives its usual 409."""
+    if not code_ids:
+        return
+    try:
+        embed_codes(db_t, OpenAIEmbeddingClient(), code_ids)
+    except Exception as exc:  # noqa: BLE001  the edit is saved; only the refresh failed
+        db_t.rollback()
+        log.warning("Automatic re-embed of codes %s failed (%s); their queries stay stale.", code_ids, type(exc).__name__)
 
 
 def rank_candidates(code_id: int) -> list[int]:
