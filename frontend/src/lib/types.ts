@@ -192,6 +192,25 @@ export interface ReviewData {
   random: Row[];
   /** Every facilitator turn (all codes), newest mark first; left out of the sections above. */
   facilitator: Row[];
+  /** The review deck: the current sample plus find-more highlights Jev scored at or above the
+   * threshold, unjudged first, in an order seeded by the sample run. */
+  deck: Row[];
+  /** Find-more highlights Jev scored below the threshold or not at all, whatever their verdict;
+   * highest score first. */
+  deck_below: Row[];
+}
+
+/** One of the researcher's verdicts on a highlight for a code, from GET .../history. */
+export interface HistoryVerdict {
+  applied: boolean;
+  edge_case: boolean;
+  at: string;
+  /** The code's version when the verdict was given. */
+  version: number;
+}
+
+export interface HighlightHistory {
+  verdicts: HistoryVerdict[];
 }
 
 export interface JudgmentRequest {

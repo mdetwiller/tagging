@@ -67,8 +67,9 @@ export default function App() {
     api.driftSpend().then(setSpend, (err) => setLoadError(errorDetail(err)));
   }, []);
 
-  // The drift check: fire-and-forget, at most one in flight per code, so an effect that fires
-  // twice can't draft twice. Its outcome shows in that code's review view.
+  // The drift check, run only by "Check for drift" (never by leaving a code): fire-and-forget,
+  // at most one in flight per code, so a double click can't draft twice. Its outcome shows in
+  // that code's review view.
   const onSessionEnd = useCallback(
     (codeId: number, judgments: number) => {
       if (drafting.current.has(codeId)) return;

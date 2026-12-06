@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorDetail } from "../lib/api";
+import { addToSession, clearSession, sessionIds } from "../lib/session";
 import { stageOf } from "../lib/stage";
+import { isVerdict, type VerdictAction } from "../lib/verdict";
 import type {
   BulkOverviewEntry,
   BulkState,
@@ -19,9 +21,7 @@ import BulkTaggingView, { type RenderRows } from "./BulkTaggingView";
 import { mapSpotRows, patchJudged } from "../lib/rows";
 import FamilyNote from "./FamilyNote";
 import ProposalPanel, { type DriftState } from "./ProposalPanel";
-
-/** Leaving a code's view with at least this many new judgments ends the review session. */
-export const SESSION_END_MIN_JUDGMENTS = 5;
+import ReviewDeck from "./ReviewDeck";
 
 interface Props {
   codeId: number;
@@ -44,7 +44,7 @@ interface Props {
   onEdited: () => Promise<void>;
   /** Called after any judgment or status change, so the code list can refresh agreement. */
   onChanged: () => void;
-  /** Ends a review session: "Check for drift" in the header, or leaving the code after enough new judgments. */
+  /** "Check for drift" (the header, the deck's pause and end cards): drafts a proposal from the session's verdicts. */
   onSessionEnd: (codeId: number, judgments: number) => void;
   /** This code's proposals, newest first; undefined until loaded. */
   proposals: Proposal[] | undefined;
@@ -112,9 +112,8 @@ export default function ReviewPane({
   const [data, setData] = useState<ReviewData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
-  // Distinct highlights judged for this code (not other codes) since it was opened.
-  const [sessionJudged, setSessionJudged] = useState<Set<number>>(new Set());
-  const sessionCount = sessionJudged.size;
+  // Distinct highlights judged for this code since its last "Check for drift" (lib/session.ts).
+  const [sessionCount, setSessionCount] = useState(() => sessionIds(codeId).size);
   const [noteOpen, setNoteOpen] = useState(false);
   // The note stays mounted once opened, so a save still in flight when collapsed can report.
   const [noteMounted, setNoteMounted] = useState(false);
@@ -123,6 +122,8 @@ export default function ReviewPane({
   const [flagged, setFlagged] = useState<Set<number>>(new Set());
   // A new object per click, so clicking again scrolls again.
   const [scrollTarget, setScrollTarget] = useState<{ id: number } | null>(null);
+  // The deck's counterpart of scrollTarget: brings a disagreement's card to the front.
+  const [deckFocus, setDeckFocus] = useState<{ id: number } | null>(null);
   const [flagMessage, setFlagMessage] = useState<string | null>(null);
   const [justMarked, setJustMarked] = useState<Map<number, JustMarked>>(new Map());
   const [bulk, setBulk] = useState<BulkState | null>(null);
@@ -140,6 +141,13 @@ export default function ReviewPane({
     setSeenCorrectionsSeq(correctionsSeq);
     if (correctionsSeq > 0) setShowCorrections(true);
   }
+  // Reviewing, Ready and Out of date judge on the deck; Tagged and Finished keep the bulk view.
+  const stage = overview
+    ? stageOf(overview)
+    : bulk?.state === "done" || bulk?.state === "running"
+      ? "tagged"
+      : "reviewing";
+  const deckStage = stage === "reviewing" || stage === "ready" || stage === "out_of_date";
   // Highlights the Bulk view lists, so a review refetch keeps their selection.
   const bulkShownRef = useRef<Set<number>>(new Set());
   const onBulkShownChange = useCallback((ids: number[]) => {
@@ -150,21 +158,6 @@ export default function ReviewPane({
     if (scrollTarget === null) return;
     document.getElementById(`hl-${scrollTarget.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [scrollTarget]);
-
-  // App remounts this component per code (key={codeId}), so unmounting means leaving the code.
-  const sessionRef = useRef({ codeId, count: 0, onSessionEnd, bulkRunning: false });
-  const bulkRunning = bulk?.state === "running";
-  useEffect(() => {
-    sessionRef.current = { codeId, count: sessionCount, onSessionEnd, bulkRunning };
-  }, [codeId, sessionCount, onSessionEnd, bulkRunning]);
-  useEffect(() => {
-    const session = sessionRef;
-    return () => {
-      const { codeId: id, count, onSessionEnd: end, bulkRunning: running } = session.current;
-      // Leaving a code mid bulk run is checking on the run, not ending a review.
-      if (count >= SESSION_END_MIN_JUDGMENTS && !running) end(id, count);
-    };
-  }, []);
 
   // Only the newest review request may set data, so a slow older response can't overwrite it.
   const requestRef = useRef(0);
@@ -219,12 +212,30 @@ export default function ReviewPane({
   const afterChange = useCallback(
     async (judged: Judged | null) => {
       if (judged && judged.codeId === codeId) {
-        setSessionJudged((prev) => new Set([...prev, ...judged.highlightIds]));
+        for (const id of judged.highlightIds) addToSession(codeId, id);
+        setSessionCount(sessionIds(codeId).size);
       }
       if (judged) {
         setSpotCheck((prev) => prev && mapSpotRows(prev, (rows) => patchJudged(rows, judged, codeId)));
       }
       await Promise.all([fetchReview(), fetchBulk()]);
+      onChanged();
+    },
+    [codeId, fetchReview, fetchBulk, onChanged]
+  );
+
+  /** A deck or below-threshold row changed: patch it in place, so the current card stays, and
+   * refetch in the background for the unlock, the code list and the other sections. */
+  const rowChanged = useCallback(
+    (row: Row, action: VerdictAction | null) => {
+      const patch = (rows: Row[]) => rows.map((r) => (r.highlight_id === row.highlight_id ? row : r));
+      setData((prev) => prev && { ...prev, deck: patch(prev.deck), deck_below: patch(prev.deck_below) });
+      if (action !== null && isVerdict(action, row)) {
+        addToSession(codeId, row.highlight_id);
+        setSessionCount(sessionIds(codeId).size);
+      }
+      fetchReview();
+      fetchBulk();
       onChanged();
     },
     [codeId, fetchReview, fetchBulk, onChanged]
@@ -266,6 +277,20 @@ export default function ReviewPane({
   function showDisagreements(ids: number[]) {
     setFlagged(new Set(ids));
     const wanted = new Set(ids);
+    if (deckStage) {
+      const shown = data ? [...data.deck, ...data.deck_below] : [];
+      const first = shown.find((r) => wanted.has(r.highlight_id));
+      const inView = shown.filter((r) => wanted.has(r.highlight_id)).length;
+      setFlagMessage(
+        !first
+          ? "None of these highlights are in this review."
+          : inView < ids.length
+            ? `${inView} of ${ids.length} disagreements are in this review.`
+            : null
+      );
+      if (first) setDeckFocus({ id: first.highlight_id });
+      return;
+    }
     const shown = data ? [...data.found, ...data.below_threshold, ...data.random] : [];
     const first = shown.find((r) => wanted.has(r.highlight_id));
     if (!first) {
@@ -278,9 +303,10 @@ export default function ReviewPane({
     setScrollTarget({ id: first.highlight_id });
   }
 
-  function endSession() {
-    onSessionEnd(codeId, sessionCount);
-    setSessionJudged(new Set());
+  function checkDrift() {
+    onSessionEnd(codeId, sessionIds(codeId).size);
+    clearSession(codeId);
+    setSessionCount(0);
   }
 
   function toggle(id: number) {
@@ -345,11 +371,11 @@ export default function ReviewPane({
       {code && overview && bulk ? (
         <CodeHeader
           code={code}
-          stage={stageOf(overview)}
+          stage={stage}
           overview={overview}
           unlock={bulk.unlock}
           sessionCount={sessionCount}
-          onCheckDrift={endSession}
+          onCheckDrift={checkDrift}
           onEdited={onEdited}
           run={run}
           bulkRun={liveBulk ?? bulk.run}
@@ -393,58 +419,77 @@ export default function ReviewPane({
         onJudged={afterChange}
       />
       {flagMessage && <p className="muted">{flagMessage}</p>}
-      {showBulkView && bulk && (
-        <BulkTaggingView
+      {deckStage ? (
+        <ReviewDeck
           codeId={codeId}
-          bulk={bulk}
-          spotCheck={spotCheck}
-          onLoadSpotCheck={loadSpotCheck}
-          showCorrections={showCorrections}
-          onCloseCorrections={() => setShowCorrections(false)}
-          onBulkChanged={bulkChanged}
-          onShownChange={onBulkShownChange}
-          renderRows={renderBulkRows}
+          threshold={data.code.threshold}
+          deck={data.deck}
+          below={data.deck_below}
+          otherCodes={otherCodes}
+          sessionCount={sessionCount}
+          onRowChanged={rowChanged}
+          onCheckDrift={checkDrift}
+          onFindMore={() => onStartRun(codeId)}
+          findMoreBlocked={run?.status === "running" ? "Another run is running" : null}
+          flagged={flagged}
+          focus={deckFocus}
         />
-      )}
-      {selected.size > 0 && (
-        <BulkBar
-          codeId={codeId}
-          selectedIds={[...selected]}
-          activeCodes={activeCodes}
-          onDone={afterBulk}
-          onClear={() => setSelected(new Set())}
-        />
-      )}
-      <RowList
-        title="Found"
-        section="found"
-        rows={data.found}
-        empty="Nothing found yet."
-        onToggleAll={toggleAll}
-        {...rowProps}
-      />
-      {data.below_threshold.length > 0 && (
-        <details className="below-threshold" open={belowOpen} onToggle={(e) => setBelowOpen(e.currentTarget.open)}>
-          <summary>Below threshold ({data.below_threshold.length})</summary>
-          <RowList
-            title="Below threshold"
-            section="below_threshold"
-            rows={data.below_threshold}
-            empty=""
-            onToggleAll={toggleAll}
-            {...rowProps}
+      ) : (
+        <>
+        {showBulkView && bulk && (
+          <BulkTaggingView
+            codeId={codeId}
+            bulk={bulk}
+            spotCheck={spotCheck}
+            onLoadSpotCheck={loadSpotCheck}
+            showCorrections={showCorrections}
+            onCloseCorrections={() => setShowCorrections(false)}
+            onBulkChanged={bulkChanged}
+            onShownChange={onBulkShownChange}
+            renderRows={renderBulkRows}
           />
-        </details>
+        )}
+        {selected.size > 0 && (
+          <BulkBar
+            codeId={codeId}
+            selectedIds={[...selected]}
+            activeCodes={activeCodes}
+            onDone={afterBulk}
+            onClear={() => setSelected(new Set())}
+          />
+        )}
+        <RowList
+          title="Found"
+          section="found"
+          rows={data.found}
+          empty="Nothing found yet."
+          onToggleAll={toggleAll}
+          {...rowProps}
+        />
+        {data.below_threshold.length > 0 && (
+          <details className="below-threshold" open={belowOpen} onToggle={(e) => setBelowOpen(e.currentTarget.open)}>
+            <summary>Below threshold ({data.below_threshold.length})</summary>
+            <RowList
+              title="Below threshold"
+              section="below_threshold"
+              rows={data.below_threshold}
+              empty=""
+              onToggleAll={toggleAll}
+              {...rowProps}
+            />
+          </details>
+        )}
+        <div className="divider">Random sample</div>
+        <RowList
+          title="Random sample"
+          section="random"
+          rows={data.random}
+          empty="No random sample."
+          onToggleAll={toggleAll}
+          {...rowProps}
+        />
+        </>
       )}
-      <div className="divider">Random sample</div>
-      <RowList
-        title="Random sample"
-        section="random"
-        rows={data.random}
-        empty="No random sample."
-        onToggleAll={toggleAll}
-        {...rowProps}
-      />
       {facilitatorRows.length > 0 && (
         <details className="facilitator-turns">
           <summary>Facilitator turns ({facilitatorRows.length})</summary>

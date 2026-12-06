@@ -17,6 +17,7 @@ import type {
   EmbedResult,
   EmbeddingStatus,
   FamilyNote,
+  HighlightHistory,
   HighlightReviewStatus,
   HighlightStatusResult,
   ImportResult,
@@ -98,6 +99,9 @@ export const api = {
   codeRevisions: (id: number) => request<CodeRevision[]>(`/codes/${id}/revisions`),
   /** The code's versions, oldest first. */
   codeVersions: (id: number) => request<CodeVersion[]>(`/codes/${id}/versions`),
+  /** The researcher's own verdicts on a highlight for the code, oldest first. */
+  highlightHistory: (codeId: number, highlightId: number) =>
+    request<HighlightHistory>(`/codes/${codeId}/highlights/${highlightId}/history`),
   familyNote: (id: number) => request<FamilyNote>(`/codes/${id}/note`),
   /** `baseUpdatedAt` is the `updated_at` the text was based on; a newer note gives a 409. */
   saveFamilyNote: (id: number, text: string, baseUpdatedAt: string | null) =>
