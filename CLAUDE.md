@@ -12,7 +12,7 @@ probability per code, and lets the researcher accept, reject and apply codes in 
 per-code agreement and a JSON export. The stack is FastAPI + SQLAlchemy (`backend/`) and
 React 19 + Vite + TypeScript (`frontend/`). Source data is `../acp_pipeline_snapshot.db`
 (read-only); everything the app writes goes to `db/tagging.db` and `data/embeddings/`.
-Milestones 1 and 2 (drift proposals), highlight marks (facilitator turns, stars) and codebook versions are merged to `main`. Bulk tagging (unlock, bulk runs with cancel and resume, spot-check, completion, corrections flag) is built on branch `bulk-tagging` and not yet merged. The topic codebook pipeline (`scripts/suggest_topics.py`, `services/topics.py`) suggests a flat topic codebook (what people talk about) that a thematic codebook is later derived from.
+Milestones 1 and 2 (drift proposals), highlight marks (facilitator turns, stars), codebook versions and bulk tagging (unlock, bulk runs with cancel and resume, spot-check, completion, corrections flag) are merged to `main`. The topic codebook pipeline (`scripts/suggest_topics.py`, `services/topics.py`) suggests a flat topic codebook (what people talk about) that a thematic codebook is later derived from.
 
 ## 2. Development commands
 

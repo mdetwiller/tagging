@@ -372,7 +372,7 @@ Decisions taken during the build:
 2. Automatic drift proposals after each session (OpenAI, no warning, daily token cap in
    config), accept/edit/dismiss, re-score with Jev and show agreement before and after,
    roll back.
-3. Bulk tagging (built on branch bulk-tagging, 2026-12-01): unlock, bulk run with cancel and resume, Bulk view and
+3. Bulk tagging (built 2026-12-01, merged to main 2026-12-05): unlock, bulk run with cancel and resume, Bulk view and
    spot-check, complete, corrections flag, export additions.
 
 ## Keys
