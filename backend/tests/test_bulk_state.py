@@ -12,7 +12,7 @@ from app.main import app
 from app.models import CodeCompletion, CodeRules, Coding, SearchRun
 from app.models_cortico import Highlight
 from app.schemas import CodeEdit
-from app.services import bulk_state, judgments, search_run
+from app.services import bulk_state, completion, judgments, search_run
 from app.services.codebook_edit import edit_code
 from tests.test_judgments import codes  # noqa: F401
 
@@ -432,3 +432,14 @@ def test_bulk_corrections_route(client, db, codes, highlights):  # noqa: F811
     assert client.post(f"/codes/{a}/flag/dismiss").status_code == 200
     assert client.get(f"/codes/{a}/bulk/corrections").json() == {"rows": []}
     assert client.get("/codes/999999/bulk/corrections").status_code == 404
+
+
+def test_corrections_ignoring_dismissal(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    _bulk_with(db, a, highlights, [0.9, 0.9])
+    _human(db, a, highlights[0], False, minutes_ago=10)
+    _human(db, a, highlights[1], False, minutes_ago=8)
+    completion.dismiss_flag(db, a)
+    db.expire_all()
+    assert bulk_state.corrections(db, a) == []
+    assert bulk_state.corrections(db, a, ignore_dismissed=True) == sorted([highlights[0][0], highlights[1][0]])

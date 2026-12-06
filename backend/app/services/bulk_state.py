@@ -126,14 +126,18 @@ def _corrections(
     return sorted(out)
 
 
-def corrections(db_t: Session, code_id: int) -> list[int]:
+def corrections(db_t: Session, code_id: int, ignore_dismissed: bool = False) -> list[int]:
     """Highlight ids, ascending, whose newest verdict for the code came after the baseline (the
     latest of the current bulk run finishing, the code being marked complete, or the flag being
     dismissed) and overturns the newest AI call written before it, at the current threshold.
-    Empty unless the code's current bulk run is done."""
+    Empty unless the code's current bulk run is done. With ignore_dismissed (drift's view),
+    dismissing the flag does not move the baseline."""
     code = _code(db_t, code_id)
+    times = _completion_times(db_t, code_id)
+    if ignore_dismissed:
+        times.pop(FLAG_DISMISSED, None)
     return _corrections(
-        code, search_run.current_bulk_run(db_t, code_id), _completion_times(db_t, code_id),
+        code, search_run.current_bulk_run(db_t, code_id), times,
         _verdicts(db_t, [code_id]), marks.facilitator_ids(db_t),
     )
 

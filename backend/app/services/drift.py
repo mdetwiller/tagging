@@ -16,7 +16,7 @@ from ..db import CorticoSession, TaggingSession
 from ..models import Code, CodeRevision, Coding, DriftProposal, ProposalScore
 from ..models_cortico import Highlight
 from ..schemas import CodeEdit
-from . import judgments, marks, rules, search_run
+from . import bulk_state, judgments, marks, rules, search_run
 from .codebook_edit import CodeNotFound, edit_code
 from .export import _iso
 from .jev import HttpJevClient, JevClient, JevError, build_keyed_request, parse_keyed_noul
@@ -27,6 +27,8 @@ MAX_RULES = 8  # a researcher's own edit when accepting
 PROPOSAL_MAX_RULES = 2  # what a drafted proposal may set per list
 MAX_TOPIC_LABELS = 20
 ESTIMATED_OUTPUT_TOKENS = 1000
+CORRECTIONS_HEADING = "Corrections since the bulk run (weigh these most):"
+EDGE_TAG = "[edge case: belongs, but borderline]"
 
 CHANGE_TYPES = ("narrow", "widen", "reframe", "threshold_only", "no_change")
 # The fields each change type may set; anything else the model returns is dropped.
@@ -154,20 +156,33 @@ def _base(db: Session, code: Code) -> dict:
     }
 
 
-def _judged_examples(db: Session, code: Code, disagreeing: list[int]) -> list[tuple[int, str, float | None]]:
-    """(highlight_id, human verdict, AI probability) for human-judged highlights, disagreements
-    first, then the newest other judgments, at most max_judged_examples."""
+def _judged_examples(
+    db: Session, code: Code, disagreeing: list[int]
+) -> list[tuple[int, str, float | None, bool]]:
+    """(highlight_id, human verdict, AI probability, edge case) for human-judged highlights,
+    disagreements first in the given order, then the newest other judgments, at most
+    max_judged_examples. An edge case is left out unless it disagrees."""
     facilitator = marks.facilitator_ids(db)
+    edge = set(marks.edge_case_ids(db, code.id))
     latest = {
         hid: l
         for (_, hid), l in judgments.latest_by_pair(db, [code.id]).items()
         if l.human is not None and hid not in facilitator
     }
     disagreeing_set = set(disagreeing)
-    others = sorted((h for h in latest if h not in disagreeing_set), key=lambda h: -latest[h].human_id)
+    others = sorted(
+        (h for h in latest if h not in disagreeing_set and h not in edge), key=lambda h: -latest[h].human_id
+    )
     ordered = [h for h in disagreeing if h in latest] + others
     limit = get_config().drift.max_judged_examples
-    return [(h, latest[h].human, latest[h].ai_probability) for h in ordered[:limit]]
+    return [(h, latest[h].human, latest[h].ai_probability, h in edge) for h in ordered[:limit]]
+
+
+def _corrections_first(db: Session, code_id: int, disagreeing: list[int]) -> tuple[list[int], set[int]]:
+    """The disagreements with the bulk run's corrections first (dismissing the flag doesn't
+    demote them), and the corrections among them."""
+    corrected = set(bulk_state.corrections(db, code_id, ignore_dismissed=True)) & set(disagreeing)
+    return [h for h in disagreeing if h in corrected] + [h for h in disagreeing if h not in corrected], corrected
 
 
 def build_prompt(
@@ -185,12 +200,13 @@ def build_prompt(
     )
     if disagreeing is None:
         disagreeing = judgments.disagreements(db, code.id)
-    examples = _judged_examples(db, code, disagreeing)
+    ordered, corrected = _corrections_first(db, code.id, disagreeing)
+    examples = _judged_examples(db, code, ordered)
     labels = _topic_labels(code)
     threshold_allowed = len(disagreeing) >= get_config().drift.min_disagreements_for_threshold
 
     def load_texts(s: Session) -> dict[int, str]:
-        ids = [h for h, _, _ in examples]
+        ids = [h for h, _, _, _ in examples]
         return dict(s.execute(select(Highlight.id, Highlight.text).where(Highlight.id.in_(ids))).all()) if ids else {}
 
     if db_c is not None:
@@ -240,6 +256,10 @@ def build_prompt(
         "list's rules unchanged, and a rules list you return replaces the current one. reason is null",
         "unless change_type is no_change.",
         "",
+        "Corrections are verdicts the researcher gave after the tagger had tagged every highlight; weigh",
+        f"them most. {EDGE_TAG} marks a highlight the researcher says belongs to the topic only just;",
+        "an include rule covering its kind may fit.",
+        "",
         "## Topic",
         f"Name: {code.name}",
         f"Definition: {code.definition}",
@@ -258,11 +278,19 @@ def build_prompt(
         f"## Judged highlights ({len(disagreeing)} disagreements listed first)",
     ]
     disagreeing_set = set(disagreeing)
-    for i, (hid, human, p) in enumerate(examples, 1):
+    for i, (hid, human, p, edge) in enumerate(examples, 1):
+        if corrected and i == 1:
+            lines.append(CORRECTIONS_HEADING)
+        elif corrected and examples[i - 2][0] in corrected and hid not in corrected:
+            lines.append("Other judged highlights:")
         verdict = "applies" if human == "applied" else "does not apply"
         prob = "none" if p is None else f"{p:.2f}"
         tag = " [DISAGREEMENT]" if hid in disagreeing_set else ""
-        lines += [f"{i}.{tag} Researcher: {verdict}. Tagger probability: {prob}.", f"   Text: {texts.get(hid, '')}"]
+        flag = f" {EDGE_TAG}" if edge else ""
+        lines += [
+            f"{i}.{tag} Researcher: {verdict}. Tagger probability: {prob}.{flag}",
+            f"   Text: {texts.get(hid, '')}",
+        ]
     return "\n".join(lines)
 
 
