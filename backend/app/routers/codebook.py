@@ -11,7 +11,7 @@ from ..models import Code, CodeExemplar, Codebook, Coding
 from ..schemas import CodeEdit, FamilyNoteRequest, NewCode, NewVersion
 from ..services.codebook_edit import CodeEditError, CodeNotFound, edit_code, list_revisions
 from ..services.codebook_import import CodebookFormatError, import_reconciled
-from ..services import versions
+from ..services import code_versions, versions
 from ..services.export import _iso
 from ..services.family_notes import NotAFamily, NoteConflict, NoteCodeNotFound, current_notes, get_note, save_note
 
@@ -145,6 +145,22 @@ def code_revisions(code_id: int, db: Session = Depends(get_tagging_db)) -> list[
         }
         for r in revisions
     ]
+
+
+@codes_router.get("/{code_id}/versions")
+def code_version_list(code_id: int, db: Session = Depends(get_tagging_db)) -> list[dict]:
+    try:
+        return code_versions.list_versions(db, code_id)
+    except CodeNotFound as exc:
+        raise HTTPException(status_code=404, detail=f"Code {code_id} not found.") from exc
+
+
+@codes_router.get("/{code_id}/highlights/{highlight_id}/history")
+def highlight_history(code_id: int, highlight_id: int, db: Session = Depends(get_tagging_db)) -> dict:
+    try:
+        return {"verdicts": code_versions.history(db, code_id, highlight_id)}
+    except CodeNotFound as exc:
+        raise HTTPException(status_code=404, detail=f"Code {code_id} not found.") from exc
 
 
 def _serialize_note(code_id: int, note) -> dict:
