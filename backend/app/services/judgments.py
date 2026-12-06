@@ -74,16 +74,24 @@ def _with_cortico(db_c: Session | None, fn):
 
 
 def judge(
-    db: Session, code_id: int, highlight_ids: list[int], applied: bool, db_c: Session | None = None
+    db: Session,
+    code_id: int,
+    highlight_ids: list[int],
+    applied: bool,
+    db_c: Session | None = None,
+    edge_case: bool = False,
 ) -> int:
-    """Appends one human row per highlight; every id is checked before anything is written."""
+    """Appends one human row per highlight; every id is checked before anything is written.
+    An edge case is a yes plus an edge_case mark for the code; any other verdict clears the mark.
+    Edge case and star exclude each other, and a no clears both."""
     if db.get(Code, code_id) is None:
         raise CodeNotFound(code_id)
     conversations = _with_cortico(db_c, lambda s: _conversations(s, highlight_ids))
     _add_human(db, code_id, highlight_ids, conversations, applied)
-    if not applied:
-        # A star means "fits", so rejecting a starred highlight unstars it.
+    if not applied or edge_case:
+        # A star means "fits well", so a no or an edge case unstars it.
         marks.write(db, marks.STAR, highlight_ids, False, code_id=code_id)
+    marks.write(db, marks.EDGE_CASE, highlight_ids, applied and edge_case, code_id=code_id)
     db.commit()
     return len(highlight_ids)
 
@@ -103,7 +111,8 @@ def _add_human(db: Session, code_id: int, highlight_ids: list[int], conversation
 
 def star(db: Session, code_id: int, highlight_id: int, starred: bool, db_c: Session | None = None) -> dict:
     """Stars or unstars a highlight for a code. Starring also accepts it (a new applied row,
-    unless its latest human row for the code is already applied); unstarring keeps the accept.
+    unless its latest human row for the code is already applied) and clears its edge-case mark;
+    unstarring keeps the accept.
     A code holds at most jev.max_starred_examples stars, not counting facilitator turns."""
     if db.get(Code, code_id) is None:
         raise CodeNotFound(code_id)
@@ -119,6 +128,7 @@ def star(db: Session, code_id: int, highlight_id: int, starred: bool, db_c: Sess
         latest = latest_by_pair(db, [code_id], [highlight_id]).get((code_id, highlight_id))
         if latest is None or latest.human != "applied":
             _add_human(db, code_id, [highlight_id], conversations, True)
+        marks.write(db, marks.EDGE_CASE, [highlight_id], False, code_id=code_id)
     marks.write(db, marks.STAR, [highlight_id], starred, code_id=code_id)
     db.commit()
     return {"highlight_id": highlight_id, "code_id": code_id, "starred": starred}
@@ -275,6 +285,7 @@ def row_builder(
     function that builds one row. `this_code` is latest_by_pair for the code."""
     code_id = code.id
     starred = set(marks.starred_ids(db, code_id))
+    edge_cases = set(marks.edge_case_ids(db, code_id))
     others = [c for c in embeddings.current_active_codes(db) if c.id != code_id]
     other_latest = latest_by_pair(db, [c.id for c in others], listed) if others and listed else {}
     texts = {
@@ -308,6 +319,7 @@ def row_builder(
             "status": statuses.get(hid, "not_started"),
             "source": source.get(hid),
             "starred": hid in starred,
+            "edge_case": hid in edge_cases,
             "facilitator": hid in facilitator_at,
             "other_codes": [
                 {

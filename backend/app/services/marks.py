@@ -10,12 +10,14 @@ from ..models import HighlightMark
 
 FACILITATOR = "facilitator"
 STAR = "star"
+EDGE_CASE = "edge_case"
+PER_CODE = (STAR, EDGE_CASE)
 
 
 def _current(db: Session, kind: str, code_id: int | None = None) -> dict[int, HighlightMark]:
-    """highlight_id -> newest mark row of this kind (for code_id when kind is star)."""
+    """highlight_id -> newest mark row of this kind (for code_id when the kind is per code)."""
     query = select(HighlightMark).where(HighlightMark.kind == kind).order_by(HighlightMark.id)
-    if kind == STAR:
+    if kind in PER_CODE:
         query = query.where(HighlightMark.code_id == code_id)
     return {m.highlight_id: m for m in db.scalars(query)}
 
@@ -32,6 +34,12 @@ def facilitator_marked_at(db: Session) -> dict[int, object]:
 def starred_ids(db: Session, code_id: int) -> list[int]:
     """The code's currently starred highlights, oldest star first."""
     current = [m for m in _current(db, STAR, code_id).values() if m.active]
+    return [m.highlight_id for m in sorted(current, key=lambda m: m.id)]
+
+
+def edge_case_ids(db: Session, code_id: int) -> list[int]:
+    """The code's highlights currently judged an edge case (a weak yes), oldest first."""
+    current = [m for m in _current(db, EDGE_CASE, code_id).values() if m.active]
     return [m.highlight_id for m in sorted(current, key=lambda m: m.id)]
 
 

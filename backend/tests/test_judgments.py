@@ -9,7 +9,7 @@ from app.db import CorticoSession, TaggingSession
 from app.main import app
 from app.models import Code, Codebook, Coding, HighlightStatus, RunHighlight, SearchRun
 from app.models_cortico import Conversation, Highlight
-from app.services import judgments
+from app.services import judgments, marks
 
 
 @pytest.fixture(scope="module")
@@ -291,7 +291,7 @@ def test_review_combines_sample_and_find_more_runs(client, db, codes, highlights
     assert first == {
         "highlight_id": h[0], "conversation_id": row.conversation_id, "project_id": project_id,
         "text": text, "ai_probability": 0.9, "human": None, "final": True,
-        "status": first["status"], "source": "sample", "starred": False, "facilitator": False,
+        "status": first["status"], "source": "sample", "starred": False, "edge_case": False, "facilitator": False,
         "other_codes": [{"code_id": b, "name": "B", "final": False}, {"code_id": codes["C"], "name": "C", "final": None}],
     }
     assert first["status"] in ("not_started", "in_progress", "completed")
@@ -397,3 +397,53 @@ def test_disagreements_lists_mismatches_only(db, codes, highlights):
     judgments.judge(db, a, [highlights[5][0]], True)
     expected = sorted([highlights[1][0], highlights[2][0]])
     assert judgments.disagreements(db, a) == expected
+
+
+def test_edge_case_stored_as_yes_with_flag(db, codes, highlights):
+    a, h = codes["A"], highlights[0][0]
+    judgments.judge(db, a, [h], True, edge_case=True)
+    assert judgments.latest_by_pair(db, [a], [h])[(a, h)].human == "applied"
+    assert marks.edge_case_ids(db, a) == [h]
+    # The flag is per code.
+    assert marks.edge_case_ids(db, codes["B"]) == []
+
+
+def test_no_clears_edge_case(db, codes, highlights):
+    a, h = codes["A"], highlights[0][0]
+    judgments.judge(db, a, [h], True, edge_case=True)
+    judgments.judge(db, a, [h], False)
+    assert marks.edge_case_ids(db, a) == []
+
+
+def test_plain_yes_clears_edge_case(db, codes, highlights):
+    a, h = codes["A"], highlights[0][0]
+    judgments.judge(db, a, [h], True, edge_case=True)
+    judgments.judge(db, a, [h], True)
+    assert marks.edge_case_ids(db, a) == []
+
+
+def test_edge_case_and_star_exclusive(db, codes, highlights):
+    a, h = codes["A"], highlights[0][0]
+    judgments.star(db, a, h, True)
+    judgments.judge(db, a, [h], True, edge_case=True)
+    assert marks.starred_ids(db, a) == []
+    assert marks.edge_case_ids(db, a) == [h]
+    judgments.star(db, a, h, True)
+    assert marks.edge_case_ids(db, a) == []
+    assert marks.starred_ids(db, a) == [h]
+
+
+def test_edge_case_counts_as_yes_for_agreement(db, codes, highlights):
+    a = codes["A"]
+    _ai(db, a, highlights[0], 0.9)
+    judgments.judge(db, a, [highlights[0][0]], True, edge_case=True)
+    assert judgments.agreement(db, a)["both_yes"] == 1
+
+
+def test_review_rows_carry_edge_case(client, db, codes, highlights):
+    a, h = codes["A"], highlights[0][0]
+    res = client.post("/judgments", json={"code_id": a, "highlight_ids": [h], "applied": True, "edge_case": True})
+    assert res.status_code == 200
+    body = client.get(f"/codes/{a}/review").json()
+    row = next(r for r in body["found"] if r["highlight_id"] == h)
+    assert row["edge_case"] is True

@@ -44,11 +44,13 @@ class RunRequest(BaseModel):
 
 
 class JudgmentRequest(BaseModel):
-    """Accept, reject, Apply Code and Remove Code all post here; `applied` is the decision."""
+    """Accept, reject, Apply Code and Remove Code all post here; `applied` is the decision.
+    `edge_case` (only with `applied`) marks the yes as an edge case for the code."""
 
     code_id: int
     highlight_ids: list[int] = Field(min_length=1)
     applied: bool
+    edge_case: bool = False
 
 
 class StarRequest(BaseModel):
