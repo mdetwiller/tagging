@@ -86,7 +86,13 @@ export default function App() {
         .drift(codeId, judgments)
         .then(
           (result) =>
-            settle("id" in result && result.status === "no_change" ? { kind: "no_change", reason: result.rationale } : null),
+            settle(
+              !("id" in result)
+                ? { kind: "no_disagreement" }
+                : result.status === "no_change"
+                  ? { kind: "no_change", reason: result.rationale }
+                  : null
+            ),
           (err) => settle({ kind: "error", message: errorDetail(err) })
         )
         .finally(() => {

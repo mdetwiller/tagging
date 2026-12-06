@@ -192,6 +192,8 @@ export const api = {
   proposal: (id: number) => request<Proposal>(`/proposals/${id}`),
   /** After "Test with Jev": the judged highlights still wrong and newly wrong. */
   proposalOutliers: (id: number) => request<ProposalOutliers>(`/proposals/${id}/outliers`),
+  /** The proposal's disagreements as review rows with the current verdict, in the proposal's order. */
+  proposalDisagreements: (id: number) => request<{ rows: Row[] }>(`/proposals/${id}/disagreements`),
   acceptProposal: (id: number, body: AcceptProposalRequest) =>
     request<Proposal>(`/proposals/${id}/accept`, { method: "POST", body: JSON.stringify(body) }),
   dismissProposal: (id: number) => request<Proposal>(`/proposals/${id}/dismiss`, { method: "POST" }),

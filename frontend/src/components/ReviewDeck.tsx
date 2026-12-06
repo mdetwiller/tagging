@@ -30,10 +30,6 @@ interface Props {
   onFindMore: () => Promise<void>;
   /** Why Find more can't start now (another run is running), or null. */
   findMoreBlocked: string | null;
-  /** A proposal's disagreements, outlined. */
-  flagged: Set<number>;
-  /** A new object per request: bring this highlight to the front (or open it below the deck). */
-  focus: { id: number } | null;
 }
 
 function jevLine(row: Row, threshold: number): string {
@@ -93,8 +89,6 @@ export default function ReviewDeck({
   onCheckDrift,
   onFindMore,
   findMoreBlocked,
-  flagged,
-  focus,
 }: Props) {
   // The queue of highlight ids: unjudged deck cards in the review's order, skipped cards
   // re-queued at the end, cards brought back from the Judged strip spliced in at `pos`.
@@ -125,7 +119,6 @@ export default function ReviewDeck({
   const [belowOpen, setBelowOpen] = useState(false);
   const [findBusy, setFindBusy] = useState(false);
   const [findError, setFindError] = useState<string | null>(null);
-  const [seenFocus, setSeenFocus] = useState(focus);
 
   if (deck !== seenDeck) {
     setSeenDeck(deck);
@@ -165,18 +158,6 @@ export default function ReviewDeck({
     if (id !== currentId) setOrder([...order.slice(0, pos), id, ...order.slice(pos)]);
     setEntering(true);
   }
-
-  if (focus !== seenFocus) {
-    setSeenFocus(focus);
-    if (focus) {
-      if (deckIds.has(focus.id)) bringToFront(focus.id);
-      else if (below.some((r) => r.highlight_id === focus.id)) setBelowOpen(true);
-    }
-  }
-
-  useEffect(() => {
-    if (focus) document.getElementById(`hl-${focus.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [focus]);
 
   // The incoming card starts offset and transparent, then settles on the next frames.
   useEffect(() => {
@@ -395,7 +376,7 @@ export default function ReviewDeck({
     return (
       <div
         id={`hl-${row.highlight_id}`}
-        className={`deck-card${className}${flagged.has(row.highlight_id) ? " disagreement" : ""}`}
+        className={`deck-card${className}`}
       >
         <div className="deck-num">#{row.highlight_id}</div>
         <DeckText key={row.highlight_id} text={row.text} />
@@ -550,7 +531,7 @@ export default function ReviewDeck({
               <li
                 key={r.highlight_id}
                 id={`hl-${r.highlight_id}`}
-                className={`deck-below-row${flagged.has(r.highlight_id) ? " disagreement" : ""}`}
+                className="deck-below-row"
               >
                 <div className="deck-below-meta muted">
                   #{r.highlight_id}

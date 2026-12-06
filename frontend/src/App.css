@@ -393,51 +393,10 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
-.proposal {
-  background: #fff;
-  border-color: #d4a72c;
-}
 
 .proposal-rationale {
   white-space: pre-wrap;
   margin: 4px 0;
-}
-
-.proposal-change-type {
-  margin: 4px 0;
-  font-weight: 600;
-}
-
-.outliers {
-  margin-top: 8px;
-}
-
-.outliers h4 {
-  margin: 8px 0 4px;
-}
-
-.outlier-list {
-  margin: 0;
-  padding-left: 18px;
-}
-
-.outlier-list li {
-  margin-bottom: 6px;
-}
-
-.outlier-actions {
-  display: flex;
-  gap: 6px;
-  margin: 2px 0 6px;
-}
-
-.outlier-actions button[aria-pressed="true"] {
-  font-weight: 600;
-}
-
-.outlier-text {
-  margin: 0;
-  white-space: pre-wrap;
 }
 
 button.link {
@@ -453,55 +412,188 @@ button.link:disabled {
   text-decoration: none;
 }
 
-.proposal-parts,
-.score-table {
-  border-collapse: collapse;
+/* Drift proposal, inside the code header (prototype tab 3). */
+.proposal {
+  margin-top: 14px;
+  border: 1px solid #c9d6e6;
+  background: #f5f8fc;
+  border-radius: 8px;
+  padding: 14px 16px;
+}
+
+.proposal-slot > p {
+  margin: 8px 0 0;
+}
+
+.proposal-reopen {
+  margin-top: 10px;
+  font-size: 0.86rem;
+  color: #555;
+  text-decoration: none;
+}
+
+.pp-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.pp-close {
+  font-size: 12px;
+}
+
+.pp-dis-toggle {
+  margin-top: 6px;
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.pp-dis {
   margin: 8px 0;
+}
+
+.pp-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pp-row {
+  border: 1px solid #dde5ef;
+  background: #fff;
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin: 6px 0;
+  font-size: 13px;
+}
+
+.pp-row .verdict-control {
+  margin: 2px 0 6px;
 }
 
 .proposal-parts {
   width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0;
+  font-size: 13px;
 }
 
 .proposal-parts th,
-.proposal-parts td,
-.score-table th,
-.score-table td {
-  border-bottom: 1px solid #d0d7de;
-  padding: 4px 8px;
+.proposal-parts td {
   text-align: left;
   vertical-align: top;
+  padding: 6px 8px;
+  border-top: 1px solid #dde5ef;
 }
 
-.part-tick {
-  white-space: nowrap;
+.proposal-parts th {
+  font-size: 11px;
+  color: #777;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.pp-tick-col {
+  width: 60px;
+}
+
+.pp-part-col {
+  width: 110px;
 }
 
 .part-current {
-  width: 45%;
-  white-space: pre-wrap;
-  color: #57606a;
+  width: 40%;
+  color: #666;
+  line-height: 1.5;
 }
 
 .part-proposed {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  line-height: 1.5;
 }
 
-.part-proposed label {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.pp-new {
+  background: #fff;
+  border: 1px solid #dde5ef;
+  border-radius: 4px;
+  padding: 4px 6px;
+  cursor: text;
 }
 
-.part-proposed textarea,
-.part-proposed input:not([type="number"]) {
+.pp-new.disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.pp-new + .pp-new {
+  margin-top: 6px;
+}
+
+.pp-new ins,
+.part-proposed ins {
+  background: #d8f0dc;
+  text-decoration: none;
+}
+
+.part-current del {
+  background: #f6dada;
+}
+
+.pp-new-field {
   width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  line-height: 1.5;
 }
 
 .part-proposed input[type="number"] {
   width: 90px;
+}
+
+.pp-warnline {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: #7a5500;
+}
+
+.pp-results {
+  margin-top: 10px;
+}
+
+.pp-score {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 28px;
+  align-items: baseline;
+  margin: 6px 0 10px;
+}
+
+.pp-big {
+  font-size: 26px;
+  font-weight: 650;
+}
+
+.pp-big-current {
+  color: #888;
+}
+
+.pp-big-proposed {
+  color: #2d6a3c;
+}
+
+.pp-kappa {
+  cursor: help;
+}
+
+.pp-outlier-cols {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+}
+
+.pp-outlier-list {
+  flex: 1;
+  min-width: 260px;
 }
 
 .rule-list {
@@ -512,12 +604,8 @@ button.link:disabled {
 
 .proposal-actions {
   display: flex;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.score-table td {
-  font-variant-numeric: tabular-nums;
+  gap: 8px;
+  align-items: center;
 }
 
 .proposal-history {
@@ -556,10 +644,6 @@ button.link:disabled {
 .proposal-status.status-failed {
   background: #ffebe9;
   color: #b42318;
-}
-
-.hl-row.disagreement {
-  outline: 2px solid #d4a72c;
 }
 
 .versions summary {
@@ -1288,10 +1372,6 @@ textarea.ch-def {
   transition: none;
 }
 
-.deck-card.disagreement {
-  outline: 2px solid #d9a441;
-}
-
 .deck-num {
   font-size: 11px;
   color: #aaa;
@@ -1478,10 +1558,6 @@ select.deck-addcode {
 .deck-below-row {
   padding: 8px 4px;
   border-bottom: 1px solid #f0f0f0;
-}
-
-.deck-below-row.disagreement {
-  outline: 2px solid #d9a441;
 }
 
 .deck-below-row .verdict-control {

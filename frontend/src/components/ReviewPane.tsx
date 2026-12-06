@@ -118,13 +118,6 @@ export default function ReviewPane({
   // The note stays mounted once opened, so a save still in flight when collapsed can report.
   const [noteMounted, setNoteMounted] = useState(false);
   const [belowOpen, setBelowOpen] = useState(false);
-  // A proposal's disagreements, outlined after "Based on N disagreements" is clicked.
-  const [flagged, setFlagged] = useState<Set<number>>(new Set());
-  // A new object per click, so clicking again scrolls again.
-  const [scrollTarget, setScrollTarget] = useState<{ id: number } | null>(null);
-  // The deck's counterpart of scrollTarget: brings a disagreement's card to the front.
-  const [deckFocus, setDeckFocus] = useState<{ id: number } | null>(null);
-  const [flagMessage, setFlagMessage] = useState<string | null>(null);
   const [justMarked, setJustMarked] = useState<Map<number, JustMarked>>(new Map());
   const [bulk, setBulk] = useState<BulkState | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
@@ -153,11 +146,6 @@ export default function ReviewPane({
   const onBulkShownChange = useCallback((ids: number[]) => {
     bulkShownRef.current = new Set(ids);
   }, []);
-
-  useEffect(() => {
-    if (scrollTarget === null) return;
-    document.getElementById(`hl-${scrollTarget.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [scrollTarget]);
 
   // Only the newest review request may set data, so a slow older response can't overwrite it.
   const requestRef = useRef(0);
@@ -283,33 +271,30 @@ export default function ReviewPane({
     onBulkChanged();
   }
 
-  function showDisagreements(ids: number[]) {
-    setFlagged(new Set(ids));
-    const wanted = new Set(ids);
-    if (deckStage) {
-      const shown = data ? [...data.deck, ...data.deck_below] : [];
-      const first = shown.find((r) => wanted.has(r.highlight_id));
-      const inView = shown.filter((r) => wanted.has(r.highlight_id)).length;
-      setFlagMessage(
-        !first
-          ? "None of these highlights are in this review."
-          : inView < ids.length
-            ? `${inView} of ${ids.length} disagreements are in this review.`
-            : null
-      );
-      if (first) setDeckFocus({ id: first.highlight_id });
+  /** A verdict given in the proposal panel. Its rows carry no deck fields (source, other codes),
+   * so only the verdict fields are laid over a deck row; otherwise the deck's rule applies. */
+  function proposalRowChanged(row: Row, action: VerdictAction) {
+    const verdict = {
+      human: row.human,
+      final: row.final,
+      edge_case: row.edge_case,
+      starred: row.starred,
+      facilitator: row.facilitator,
+    };
+    const shown = data ? [...data.deck, ...data.deck_below].find((r) => r.highlight_id === row.highlight_id) : undefined;
+    if (shown) {
+      rowChanged({ ...shown, ...verdict }, action);
       return;
     }
-    const shown = data ? [...data.found, ...data.below_threshold, ...data.random] : [];
-    const first = shown.find((r) => wanted.has(r.highlight_id));
-    if (!first) {
-      setFlagMessage("None of these highlights are in this review.");
-      return;
+    if (isVerdict(action, row)) {
+      addToSession(codeId, row.highlight_id);
+      setSessionCount(sessionIds(codeId).size);
     }
-    const inView = shown.filter((r) => wanted.has(r.highlight_id)).length;
-    setFlagMessage(inView < ids.length ? `${inView} of ${ids.length} disagreements are in this review.` : null);
-    if (data?.below_threshold.some((r) => wanted.has(r.highlight_id))) setBelowOpen(true);
-    setScrollTarget({ id: first.highlight_id });
+    const patch = (rows: Row[]) => rows.map((r) => (r.highlight_id === row.highlight_id ? { ...r, ...verdict } : r));
+    setSpotCheck((prev) => prev && mapSpotRows(prev, patch));
+    fetchReview();
+    fetchBulk();
+    onChanged();
   }
 
   function checkDrift() {
@@ -347,7 +332,6 @@ export default function ReviewPane({
     codeId,
     otherCodes,
     selected,
-    flagged,
     justMarked,
     onToggle: toggle,
     onJudged: afterChange,
@@ -375,6 +359,18 @@ export default function ReviewPane({
   const family = codebook.codes.find((p) => p.id === codeId || p.children.some((c) => c.id === codeId));
   const code = family && (family.id === codeId ? family : family.children.find((c) => c.id === codeId));
 
+  const proposalPanel = (
+    <ProposalPanel
+      proposals={proposals}
+      drift={drift}
+      stage={stage}
+      onUpdated={onProposalUpdated}
+      onRefresh={() => onProposalsRefresh(codeId)}
+      onDecided={() => onProposalDecided(codeId)}
+      onRowChanged={proposalRowChanged}
+    />
+  );
+
   return (
     <div className="review">
       {code && overview && bulk ? (
@@ -396,9 +392,14 @@ export default function ReviewPane({
           onBulkChanged={bulkChanged}
           onToggleCorrections={() => setShowCorrections((open) => !open)}
           correctionsOpen={showCorrections}
-        />
+        >
+          {proposalPanel}
+        </CodeHeader>
       ) : (
-        <h2>{data.code.name}</h2>
+        <>
+          <h2>{data.code.name}</h2>
+          {proposalPanel}
+        </>
       )}
       {bulkError && <p className="error">{bulkError}</p>}
       {error && <p className="error">{error}</p>}
@@ -418,16 +419,6 @@ export default function ReviewPane({
           )}
         </details>
       )}
-      <ProposalPanel
-        proposals={proposals}
-        drift={drift}
-        onUpdated={onProposalUpdated}
-        onRefresh={() => onProposalsRefresh(codeId)}
-        onDecided={() => onProposalDecided(codeId)}
-        onShowDisagreements={showDisagreements}
-        onJudged={afterChange}
-      />
-      {flagMessage && <p className="muted">{flagMessage}</p>}
       {deckStage ? (
         <ReviewDeck
           codeId={codeId}
@@ -440,8 +431,6 @@ export default function ReviewPane({
           onCheckDrift={checkDrift}
           onFindMore={() => onStartRun(codeId)}
           findMoreBlocked={run?.status === "running" ? "Another run is running" : null}
-          flagged={flagged}
-          focus={deckFocus}
         />
       ) : (
         <>
@@ -524,7 +513,6 @@ interface RowListProps {
   codeId: number;
   otherCodes: CodeOut[];
   selected: Set<number>;
-  flagged: Set<number>;
   justMarked: Map<number, JustMarked>;
   onToggle: (id: number) => void;
   onToggleAll: (rows: Row[], on: boolean) => void;
@@ -637,7 +625,6 @@ interface HighlightRowProps {
   codeId: number;
   otherCodes: CodeOut[];
   selected: Set<number>;
-  flagged: Set<number>;
   onToggle: (id: number) => void;
   onJudged: (judged: Judged) => Promise<void>;
   onUnstarred: (highlightId: number) => Promise<void>;
@@ -649,7 +636,6 @@ function HighlightRow({
   codeId,
   otherCodes,
   selected,
-  flagged,
   onToggle,
   onJudged,
   onUnstarred,
@@ -707,7 +693,7 @@ function HighlightRow({
   return (
     <li
       id={`hl-${row.highlight_id}`}
-      className={`hl-row${finalClass}${flagged.has(row.highlight_id) ? " disagreement" : ""}`}
+      className={`hl-row${finalClass}`}
     >
       <input
         type="checkbox"

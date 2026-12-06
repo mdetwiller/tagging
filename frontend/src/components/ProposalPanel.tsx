@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import { api, errorDetail, errorStatus } from "../lib/api";
-import type { Judged } from "./ReviewPane";
+import type { CodeStage } from "../lib/stage";
+import type { VerdictAction } from "../lib/verdict";
+import { wordDiff } from "../lib/wordDiff";
 import type {
   Agreement,
   ChangeType,
@@ -11,32 +13,42 @@ import type {
   ProposalPart,
   ProposalScoreSummary,
   ProposalStatus,
+  Row,
   ScoreStatus,
 } from "../lib/types";
+import ClampText from "./ClampText";
+import VerdictControl from "./VerdictControl";
 
-/** The drift check started when a review session ended, kept by App per code. */
+/** The drift check started by "Check for drift", kept by App per code. */
 export type DriftState =
   | { kind: "drafting" }
   | { kind: "no_change"; reason: string }
+  | { kind: "no_disagreement" }
   | { kind: "error"; message: string };
 
 interface Props {
   /** Newest first; undefined until loaded. */
   proposals: Proposal[] | undefined;
   drift: DriftState | undefined;
+  /** The code's stage: on a Tagged or Finished code, accepting a new definition makes it Out of date. */
+  stage: CodeStage;
   /** Replaces one proposal in App's map (after a poll or a score start). */
   onUpdated: (proposal: Proposal) => void;
   /** Refreshes this code's proposals. */
   onRefresh: () => Promise<void>;
   /** After accept or rollback: refreshes the codebook, embedding status and proposals. */
   onDecided: () => Promise<void>;
-  /** Marks the proposal's disagreements in the review and scrolls to the first one. */
-  onShowDisagreements: (highlightIds: number[]) => void;
-  /** After a verdict is changed from the outlier lists: the review's usual refresh. */
-  onJudged: (judged: Judged) => Promise<void>;
+  /** A verdict given in the panel (a disagreement or an outlier), as the backend now holds it. */
+  onRowChanged: (row: Row, action: VerdictAction) => void;
 }
 
 const POLL_MS = 2000;
+
+const KAPPA_TIP =
+  "agreement after removing what would match by chance; 0 = chance, 1 = perfect; above 0.6 is usually good";
+
+const OUT_OF_DATE_WARNING =
+  "Accepting a new definition marks this code Out of date: you'll bulk tag it again. A threshold-only change does not.";
 
 const STATUS_LABELS: Record<ProposalStatus, string> = {
   suggested: "suggested",
@@ -51,6 +63,14 @@ const CHANGE_LABELS: Record<ChangeType, string> = {
   narrow: "Narrow: fewer highlights count",
   widen: "Widen: more highlights count",
   reframe: "Reframe: redrawn on a different distinction",
+  threshold_only: "Threshold only",
+  no_change: "No change",
+};
+
+const CHANGE_TITLES: Record<ChangeType, string> = {
+  narrow: "Narrow",
+  widen: "Widen",
+  reframe: "Reframe",
   threshold_only: "Threshold only",
   no_change: "No change",
 };
@@ -108,6 +128,17 @@ function formatDate(iso: string): string {
   return new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 }
 
+/** "drafted just now", "drafted 5 minutes ago", "drafted 3 hours ago", else the date. */
+function draftedAgo(iso: string): string {
+  const seconds = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (Number.isNaN(seconds)) return "drafted";
+  if (seconds < 60) return "drafted just now";
+  const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+  if (seconds < 3600) return `drafted ${plural(Math.floor(seconds / 60), "minute")} ago`;
+  if (seconds < 86400) return `drafted ${plural(Math.floor(seconds / 3600), "hour")} ago`;
+  return `drafted ${formatDate(iso)}`;
+}
+
 function formatPercent(p: number | null | undefined): string {
   return p === null || p === undefined ? "—" : `${Math.round(p * 100)}%`;
 }
@@ -123,9 +154,38 @@ function parseLines(text: string): string[] {
     .filter((l) => l !== "");
 }
 
+function youSaid(row: Row): string {
+  if (row.human === "not_applied") return "No";
+  if (row.human === "applied") return row.edge_case ? "Edge case" : "Yes";
+  return "no verdict";
+}
+
+function jevScore(p: number | null): string {
+  return p === null ? "Jev has no answer" : `Jev ${p.toFixed(2)}`;
+}
+
+/** A row for an outlier that isn't among the disagreement rows: the verdict it was tested on. */
+function outlierRow(o: ProposalOutlier): Row {
+  return {
+    highlight_id: o.highlight_id,
+    conversation_id: null,
+    project_id: null,
+    text: o.text,
+    ai_probability: o.current_p,
+    human: o.human,
+    final: o.human === "applied",
+    status: "completed",
+    source: null,
+    starred: false,
+    facilitator: false,
+    edge_case: false,
+    other_codes: [],
+  };
+}
+
 /** `replacedBy`, when given, is the proposed list: current rules not in it are struck through. */
 function RuleList({ rules, replacedBy }: { rules: string[]; replacedBy?: string[] }) {
-  if (rules.length === 0) return <p className="muted">(none)</p>;
+  if (rules.length === 0) return <p className="muted">—</p>;
   return (
     <ul className="rule-list">
       {rules.map((r, i) => (
@@ -135,41 +195,48 @@ function RuleList({ rules, replacedBy }: { rules: string[]; replacedBy?: string[
   );
 }
 
-export default function ProposalPanel({
-  proposals,
-  drift,
-  onUpdated,
-  onRefresh,
-  onDecided,
-  onShowDisagreements,
-  onJudged,
-}: Props) {
+export default function ProposalPanel({ proposals, drift, stage, onUpdated, onRefresh, onDecided, onRowChanged }: Props) {
   const [notice, setNotice] = useState<string | null>(null);
+  // The proposal hidden with "Close"; a new proposal opens again.
+  const [closedId, setClosedId] = useState<number | null>(null);
   const suggested = proposals?.find((p) => p.status === "suggested");
   const history = proposals?.filter((p) => p.status !== "suggested") ?? [];
   const newestAccepted = proposals?.find((p) => p.status === "accepted");
+  const closed = suggested !== undefined && closedId === suggested.id;
 
   return (
-    <>
+    <div className="proposal-slot">
       {drift?.kind === "drafting" && <p className="muted">Checking this code for drift…</p>}
       {drift?.kind === "no_change" && (
         <p className="muted">
           The drift check proposed no change to this code{drift.reason ? `: ${drift.reason}` : "."}
         </p>
       )}
+      {drift?.kind === "no_disagreement" && (
+        <p className="muted">Your verdicts and Jev's agree on this code, so nothing was drafted.</p>
+      )}
       {drift?.kind === "error" && <p className="error">Drift check: {drift.message}</p>}
       {notice && <p className="ok">{notice}</p>}
+      {suggested && closed && (
+        <button className="link proposal-reopen" onClick={() => setClosedId(null)}>
+          Proposal{suggested.change_type ? ` (${CHANGE_TITLES[suggested.change_type]})` : ""} ▸
+        </button>
+      )}
       {suggested && (
-        <SuggestedProposal
-          key={suggested.id}
-          proposal={suggested}
-          onUpdated={onUpdated}
-          onRefresh={onRefresh}
-          onDecided={onDecided}
-          onNotice={setNotice}
-          onShowDisagreements={onShowDisagreements}
-          onJudged={onJudged}
-        />
+        // Hidden rather than unmounted, so edits and a running test's polling survive Close.
+        <div hidden={closed}>
+          <SuggestedProposal
+            key={suggested.id}
+            proposal={suggested}
+            stage={stage}
+            onUpdated={onUpdated}
+            onRefresh={onRefresh}
+            onDecided={onDecided}
+            onNotice={setNotice}
+            onClose={() => setClosedId(suggested.id)}
+            onRowChanged={onRowChanged}
+          />
+        </div>
       )}
       {history.length > 0 && (
         <details className="proposal-history">
@@ -187,28 +254,30 @@ export default function ProposalPanel({
           </ul>
         </details>
       )}
-    </>
+    </div>
   );
 }
 
 interface SuggestedProps {
   proposal: Proposal;
+  stage: CodeStage;
   onUpdated: (proposal: Proposal) => void;
   onRefresh: () => Promise<void>;
   onDecided: () => Promise<void>;
   onNotice: (notice: string | null) => void;
-  onShowDisagreements: (highlightIds: number[]) => void;
-  onJudged: (judged: Judged) => Promise<void>;
+  onClose: () => void;
+  onRowChanged: (row: Row, action: VerdictAction) => void;
 }
 
 function SuggestedProposal({
   proposal,
+  stage,
   onUpdated,
   onRefresh,
   onDecided,
   onNotice,
-  onShowDisagreements,
-  onJudged,
+  onClose,
+  onRowChanged,
 }: SuggestedProps) {
   const { base, proposed } = proposal;
   const parts = partsOf(proposal);
@@ -227,8 +296,35 @@ function SuggestedProposal({
   const [exclude, setExclude] = useState(initial.exclude);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [disOpen, setDisOpen] = useState(false);
+  // The disagreement rows in the proposal's order, and every row given a verdict here (outliers
+  // too), newest version, so a verdict shows in both lists.
+  const [disIds, setDisIds] = useState<number[] | null>(null);
+  const [rows, setRows] = useState<Map<number, Row>>(new Map());
+  const [disError, setDisError] = useState<string | null>(null);
 
   const scoring = proposal.score_status === "running";
+
+  useEffect(() => {
+    let cancelled = false;
+    api.proposalDisagreements(proposal.id).then(
+      (d) => {
+        if (cancelled) return;
+        setDisIds(d.rows.map((r) => r.highlight_id));
+        setRows((prev) => {
+          const next = new Map(d.rows.map((r) => [r.highlight_id, r] as const));
+          for (const [id, r] of prev) next.set(id, r);
+          return next;
+        });
+      },
+      (err) => {
+        if (!cancelled) setDisError(errorDetail(err));
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [proposal.id]);
 
   // Polls while a Jev test runs; unmounting (leaving the code) or the test ending stops it.
   useEffect(() => {
@@ -260,6 +356,11 @@ function SuggestedProposal({
       clearTimeout(timer);
     };
   }, [scoring, proposal.id, onUpdated]);
+
+  function rowChanged(row: Row, action: VerdictAction) {
+    setRows((prev) => new Map(prev).set(row.highlight_id, row));
+    onRowChanged(row, action);
+  }
 
   function toggle(part: ProposalPart) {
     setTicked((prev) => {
@@ -323,8 +424,6 @@ function SuggestedProposal({
       if (written > 0) notes.push(`Agreement now uses the Jev test's ${written} answers.`);
       else if (proposal.score_status === "done")
         notes.push("Agreement still uses the earlier calls, because what you accepted differs from what was tested.");
-      if (chosen.includes("name") || chosen.includes("definition"))
-        notes.push("The code's query needs a new embedding before Find more works for it.");
       const resample = accepted.resample;
       if (resample?.started)
         notes.push(`Rerunning the sample's ${resample.highlights} unjudged highlights under the new wording.`);
@@ -333,47 +432,84 @@ function SuggestedProposal({
       await onDecided();
     });
 
-  const n = proposal.disagreements.length;
+  const disRows = disIds?.map((id) => rows.get(id)).filter((r): r is Row => r !== undefined) ?? null;
+  const n = disRows?.length ?? proposal.disagreements.length;
+  const edgeCases = disRows?.filter((r) => r.edge_case).length ?? 0;
   const summary = proposal.score_summary;
   const anyTicked = parts.some((p) => ticked.has(p));
   const stale = new Set(proposal.stale_parts ?? []);
   const anyStale = parts.some((p) => stale.has(p));
+  const tested = proposal.score_status !== "none";
+  const title = proposal.change_type ? CHANGE_TITLES[proposal.change_type] : null;
 
   return (
-    <section className="panel proposal">
-      <h3>Drift proposal</h3>
-      {proposal.change_type ? (
-        <p className="proposal-change-type">{CHANGE_LABELS[proposal.change_type]}</p>
-      ) : (
-        proposal.rationale && <p className="proposal-rationale">{proposal.rationale}</p>
-      )}
-      <p className="muted">
-        <button className="link" onClick={() => onShowDisagreements(proposal.disagreements)} disabled={n === 0}>
-          Based on {n} disagreement{n === 1 ? "" : "s"}
+    <section className="proposal">
+      <div className="pp-head">
+        <div>
+          <b title={proposal.change_type ? CHANGE_LABELS[proposal.change_type] : undefined}>
+            Drift proposal{title ? `: ${title}` : ""}
+          </b>{" "}
+          <span className="muted" title={formatDate(proposal.created_at)}>
+            · {draftedAgo(proposal.created_at)}
+          </span>
+        </div>
+        <button className="link pp-close" onClick={onClose}>
+          Close
         </button>
-        {" · "}drafted {formatDate(proposal.created_at)}
-      </p>
+      </div>
+      {!proposal.change_type && proposal.rationale && <p className="proposal-rationale">{proposal.rationale}</p>}
+      <button className="link pp-dis-toggle" aria-expanded={disOpen} onClick={() => setDisOpen((o) => !o)} disabled={n === 0}>
+        Based on {n} disagreement{n === 1 ? "" : "s"} {disOpen ? "▴" : "▾"}
+      </button>
+      {disOpen && (
+        <div className="pp-dis">
+          {disError && <p className="error">{disError}</p>}
+          {disRows === null && !disError && <p className="muted">Loading…</p>}
+          {disRows && (
+            <ul className="pp-rows">
+              {disRows.map((row) => (
+                <li key={row.highlight_id} className="pp-row">
+                  <div className="eyebrow">
+                    You said: {youSaid(row)} · {jevScore(row.ai_probability)}
+                  </div>
+                  <VerdictControl row={row} codeId={proposal.code_id} size="small" onChanged={rowChanged} />
+                  <ClampText key={row.highlight_id} text={row.text} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       <table className="proposal-parts">
         <thead>
           <tr>
-            <th>Accept</th>
+            <th className="pp-tick-col">Accept</th>
+            <th className="pp-part-col">Part</th>
             <th>Current</th>
-            <th>Proposed</th>
+            <th>Proposed (click to edit)</th>
           </tr>
         </thead>
         <tbody>
           {parts.includes("name") && (
             <PartRow part="name" stale={stale} label="Name" ticked={ticked} onToggle={toggle} current={base.name}>
-              <input value={name} onChange={(e) => setName(e.target.value)} disabled={!ticked.has("name")} />
+              <EditableProposed
+                label="proposed name"
+                value={name}
+                onChange={setName}
+                disabled={!ticked.has("name")}
+                display={<AddedWords before={base.name} after={name} />}
+              />
             </PartRow>
           )}
           {parts.includes("definition") && (
             <PartRow part="definition" stale={stale} label="Definition" ticked={ticked} onToggle={toggle} current={base.definition}>
-              <textarea
-                rows={4}
+              <EditableProposed
+                label="proposed definition"
+                multiline
                 value={definition}
-                onChange={(e) => setDefinition(e.target.value)}
+                onChange={setDefinition}
                 disabled={!ticked.has("definition")}
+                display={<AddedWords before={base.definition} after={definition} />}
               />
             </PartRow>
           )}
@@ -387,6 +523,7 @@ function SuggestedProposal({
                 value={threshold}
                 onChange={(e) => setThreshold(e.target.value)}
                 disabled={!ticked.has("threshold")}
+                aria-label="proposed threshold"
               />
             </PartRow>
           )}
@@ -394,58 +531,166 @@ function SuggestedProposal({
             <PartRow
               part="rules"
               stale={stale}
-              label="Rules"
+              label={
+                <>
+                  {proposed.include !== undefined && (
+                    <div>
+                      Include rule
+                      {edgeCases > 0 && (
+                        <>
+                          {" "}
+                          <span className="muted">
+                            (from {edgeCases} edge case{edgeCases === 1 ? "" : "s"})
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {proposed.exclude !== undefined && <div>Exclude rule</div>}
+                </>
+              }
               ticked={ticked}
               onToggle={toggle}
               current={
                 <>
-                  <strong>Include</strong>
-                  <RuleList rules={base.include} replacedBy={proposed.include} />
-                  <strong>Exclude</strong>
-                  <RuleList rules={base.exclude} replacedBy={proposed.exclude} />
+                  {proposed.include !== undefined && <RuleList rules={base.include} replacedBy={proposed.include} />}
+                  {proposed.exclude !== undefined && <RuleList rules={base.exclude} replacedBy={proposed.exclude} />}
                 </>
               }
             >
-              <label>
-                Include (one rule per line)
-                <textarea
-                  rows={4}
+              {proposed.include !== undefined && (
+                <EditableProposed
+                  label="proposed include rules, one per line"
+                  multiline
                   value={include}
-                  onChange={(e) => setInclude(e.target.value)}
+                  onChange={setInclude}
                   disabled={!ticked.has("rules")}
+                  display={<AddedRules before={base.include} after={include} />}
                 />
-              </label>
-              <label>
-                Exclude (one rule per line)
-                <textarea
-                  rows={4}
+              )}
+              {proposed.exclude !== undefined && (
+                <EditableProposed
+                  label="proposed exclude rules, one per line"
+                  multiline
                   value={exclude}
-                  onChange={(e) => setExclude(e.target.value)}
+                  onChange={setExclude}
                   disabled={!ticked.has("rules")}
+                  display={<AddedRules before={base.exclude} after={exclude} />}
                 />
-              </label>
+              )}
             </PartRow>
           )}
         </tbody>
       </table>
       {anyStale && (
-        <p className="warn">Accepting will be refused for changed parts; dismiss and end a new session to redraft.</p>
+        <p className="warn">Accepting will be refused for changed parts; dismiss and Check for drift again to redraft.</p>
       )}
+      {(stage === "tagged" || stage === "finished") && <p className="pp-warnline">{OUT_OF_DATE_WARNING}</p>}
       <div className="proposal-actions">
-        <button onClick={testWithJev} disabled={busy || scoring}>
-          {scoring ? "Testing with Jev…" : "Test with Jev"}
+        <button className="btn-primary" onClick={testWithJev} disabled={busy || scoring}>
+          {scoring ? "Testing with Jev…" : tested ? "Test again" : "Test with Jev"}
         </button>
-        <button onClick={accept} disabled={busy || scoring || !anyTicked}>
+        <button className="btn-quiet" onClick={accept} disabled={busy || scoring || !anyTicked}>
           Accept selected
         </button>
-        <button onClick={dismiss} disabled={busy || scoring}>
+        <button className="btn-quiet" onClick={dismiss} disabled={busy || scoring}>
           Dismiss
         </button>
       </div>
       {error && <p className="error">{error}</p>}
-      {proposal.score_status !== "none" && <ScoreTable status={proposal.score_status} summary={summary ?? {}} />}
-      {proposal.score_status === "done" && <Outliers proposalId={proposal.id} codeId={proposal.code_id} onJudged={onJudged} />}
+      {tested && <ScoreResults status={proposal.score_status} summary={summary ?? {}} />}
+      {proposal.score_status === "done" && (
+        <Outliers proposalId={proposal.id} codeId={proposal.code_id} rows={rows} onChanged={rowChanged} />
+      )}
     </section>
+  );
+}
+
+/** The proposed text with the words it adds to `before` highlighted; removed words are left
+ * out (the current side still shows them). */
+function AddedWords({ before, after }: { before: string; after: string }) {
+  if (after.trim() === "") return <span className="muted">—</span>;
+  return (
+    <>
+      {wordDiff(before, after)
+        .filter((p) => p.kind !== "removed")
+        .map((p, i) => (p.kind === "added" ? <ins key={i}>{p.text}</ins> : <span key={i}>{p.text}</span>))}
+    </>
+  );
+}
+
+/** The proposed rules, one per line, each new one highlighted. */
+function AddedRules({ before, after }: { before: string[]; after: string }) {
+  const rules = parseLines(after);
+  if (rules.length === 0) return <span className="muted">—</span>;
+  return (
+    <ul className="rule-list">
+      {rules.map((r, i) => (
+        <li key={i}>{before.includes(r) ? r : <ins>{r}</ins>}</li>
+      ))}
+    </ul>
+  );
+}
+
+interface EditableProposedProps {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  disabled: boolean;
+  multiline?: boolean;
+  /** What shows while not editing: the value with its additions highlighted. */
+  display: ReactNode;
+}
+
+/** The proposed side of a part: highlighted until clicked, then a field; blur or Escape shows
+ * the highlights again, and the edit is kept for Accept selected. */
+function EditableProposed({ label, value, onChange, disabled, multiline = false, display }: EditableProposedProps) {
+  const [editing, setEditing] = useState(false);
+  if (editing && !disabled) {
+    const close = (e: KeyboardEvent) => {
+      if (e.key === "Escape" || (!multiline && e.key === "Enter")) setEditing(false);
+    };
+    return multiline ? (
+      <textarea
+        className="pp-new-field"
+        aria-label={label}
+        rows={Math.max(3, value.split("\n").length + 1)}
+        value={value}
+        autoFocus
+        onChange={(e) => onChange(e.target.value)}
+        onBlur={() => setEditing(false)}
+        onKeyDown={close}
+      />
+    ) : (
+      <input
+        className="pp-new-field"
+        aria-label={label}
+        value={value}
+        autoFocus
+        onChange={(e) => onChange(e.target.value)}
+        onBlur={() => setEditing(false)}
+        onKeyDown={close}
+      />
+    );
+  }
+  return (
+    <div
+      className={`pp-new${disabled ? " disabled" : ""}`}
+      role="button"
+      tabIndex={disabled ? -1 : 0}
+      aria-label={`Edit ${label}`}
+      aria-disabled={disabled}
+      title={disabled ? "Tick Accept to edit" : "Click to edit"}
+      onClick={() => !disabled && setEditing(true)}
+      onKeyDown={(e) => {
+        if (!disabled && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          setEditing(true);
+        }
+      }}
+    >
+      {display}
+    </div>
   );
 }
 
@@ -453,20 +698,26 @@ interface PartRowProps {
   part: ProposalPart;
   /** Parts changed on the code since the proposal was drafted. */
   stale: Set<ProposalPart>;
-  label: string;
+  label: ReactNode;
   ticked: Set<ProposalPart>;
   onToggle: (part: ProposalPart) => void;
-  current: React.ReactNode;
-  children: React.ReactNode;
+  current: ReactNode;
+  children: ReactNode;
 }
 
 function PartRow({ part, stale, label, ticked, onToggle, current, children }: PartRowProps) {
   return (
     <tr>
       <td>
-        <label className="part-tick">
-          <input type="checkbox" checked={ticked.has(part)} onChange={() => onToggle(part)} /> {label}
-        </label>
+        <input
+          type="checkbox"
+          checked={ticked.has(part)}
+          onChange={() => onToggle(part)}
+          aria-label={`Accept the ${part} change`}
+        />
+      </td>
+      <td>
+        {label}
         {stale.has(part) && <p className="warn">changed since drafted</p>}
       </td>
       <td className="part-current">{current}</td>
@@ -475,35 +726,27 @@ function PartRow({ part, stale, label, ticked, onToggle, current, children }: Pa
   );
 }
 
-function ScoreTable({ status, summary }: { status: ScoreStatus; summary: ProposalScoreSummary }) {
-  const rows: { label: string; value: (a: Agreement | undefined) => string }[] = [
-    { label: "n", value: (a) => (a ? String(a.n) : "—") },
-    { label: "Percent match", value: (a) => formatPercent(a?.percent_match) },
-    { label: "Kappa", value: (a) => formatKappa(a?.kappa) },
-  ];
+function ScoreResults({ status, summary }: { status: ScoreStatus; summary: ProposalScoreSummary }) {
+  const { before, after } = summary;
+  const pct = (a: Agreement | undefined) => formatPercent(a?.percent_match);
   return (
-    <div className="score">
-      {status === "running" && <p className="muted">Testing with Jev… {summary.after?.n ?? 0} highlights scored so far.</p>}
-      {status === "done" && <p className="muted">Jev test against the highlights you judged:</p>}
-      {(summary.before || summary.after) && (
-        <table className="score-table">
-          <thead>
-            <tr>
-              <th />
-              <th>Current</th>
-              <th>Proposed</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.label}>
-                <th>{r.label}</th>
-                <td>{r.value(summary.before)}</td>
-                <td>{r.value(summary.after)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <div className="pp-results">
+      {status === "running" && <p className="muted">Testing with Jev… {after?.n ?? 0} highlights scored so far.</p>}
+      {(before || after) && status !== "running" && (
+        <div className="pp-score">
+          <div>
+            <div className="muted">Current</div>
+            <div className="pp-big pp-big-current">{pct(before)}</div>
+          </div>
+          <div>
+            <div className="muted">Proposed</div>
+            <div className="pp-big pp-big-proposed">{pct(after)}</div>
+          </div>
+          <div className="muted pp-kappa" title={KAPPA_TIP}>
+            kappa {formatKappa(before?.kappa)} → {formatKappa(after?.kappa)} ⓘ
+          </div>
+          <div className="muted pp-n">match on {after?.n ?? before?.n ?? 0} highlights you judged</div>
+        </div>
       )}
       {(summary.failed_requests ?? 0) > 0 && (
         <p className="warn">{summary.failed_requests} Jev requests failed; those highlights were skipped.</p>
@@ -514,131 +757,89 @@ function ScoreTable({ status, summary }: { status: ScoreStatus; summary: Proposa
   );
 }
 
-function formatVerdict(human: ProposalOutlier["human"]): string {
-  return human === "applied" ? "you: applies" : "you: does not apply";
-}
-
 interface OutlierListProps {
   title: string;
   items: ProposalOutlier[];
   codeId: number;
-  onJudged: (judged: Judged) => Promise<void>;
+  rows: Map<number, Row>;
+  onChanged: (row: Row, action: VerdictAction) => void;
 }
 
-/** Each outlier can be rejudged in place, since refining a code can change what the
- * researcher thinks belongs to it. The test's numbers keep the verdicts it was scored on. */
-function OutlierList({ title, items, codeId, onJudged }: OutlierListProps) {
-  const [changed, setChanged] = useState<Map<number, ProposalOutlier["human"]>>(new Map());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function rejudge(highlightId: number, applied: boolean) {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.judge({ code_id: codeId, highlight_ids: [highlightId], applied });
-      setChanged((prev) => new Map(prev).set(highlightId, applied ? "applied" : "not_applied"));
-      await onJudged({ codeId, highlightIds: [highlightId], applied });
-    } catch (err) {
-      setError(errorDetail(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
+/** Each outlier is rejudged in place, since refining a code can change what belongs to it. The
+ * eyebrow keeps the verdict the test was scored on. */
+function OutlierList({ title, items, codeId, rows, onChanged }: OutlierListProps) {
   return (
-    <>
-      <h4>
+    <div className="pp-outlier-list">
+      <div className="muted">
         {title} ({items.length})
-      </h4>
+      </div>
       {items.length === 0 ? (
         <p className="muted">None.</p>
       ) : (
-        <ul className="outlier-list">
-          {items.map((o) => {
-            const verdict = changed.get(o.highlight_id) ?? o.human;
-            return (
-              <li key={o.highlight_id}>
-                <p className="outlier-text">{o.text}</p>
-                <p className="muted">
-                  {formatVerdict(verdict)}
-                  {verdict !== o.human && ` (changed from ${formatVerdict(o.human).slice(5)})`} · current{" "}
-                  {formatPercent(o.current_p)} · proposed {formatPercent(o.proposed_p)}
-                </p>
-                <div className="outlier-actions">
-                  <button
-                    aria-pressed={verdict === "applied"}
-                    disabled={busy || verdict === "applied"}
-                    onClick={() => rejudge(o.highlight_id, true)}
-                  >
-                    ✓ Applies
-                  </button>
-                  <button
-                    aria-pressed={verdict === "not_applied"}
-                    disabled={busy || verdict === "not_applied"}
-                    onClick={() => rejudge(o.highlight_id, false)}
-                  >
-                    ✗ Doesn't apply
-                  </button>
-                </div>
-              </li>
-            );
-          })}
+        <ul className="pp-rows">
+          {items.map((o) => (
+            <li key={o.highlight_id} className="pp-row">
+              <div className="eyebrow" title="Your verdict when tested · Jev's score under the current → the proposed wording">
+                You said: {o.human === "applied" ? "Yes" : "No"} · Jev {o.current_p.toFixed(2)} → {o.proposed_p.toFixed(2)}
+              </div>
+              <VerdictControl
+                row={rows.get(o.highlight_id) ?? outlierRow(o)}
+                codeId={codeId}
+                size="small"
+                onChanged={onChanged}
+              />
+              <ClampText key={o.highlight_id} text={o.text} />
+            </li>
+          ))}
         </ul>
       )}
-      {error && <p className="error">{error}</p>}
-    </>
+    </div>
   );
 }
 
-/** After a finished Jev test: the highlights the proposal still gets wrong, on request. */
+/** After a finished Jev test: the highlights the proposal newly gets wrong and still gets wrong. */
 function Outliers({
   proposalId,
   codeId,
-  onJudged,
+  rows,
+  onChanged,
 }: {
   proposalId: number;
   codeId: number;
-  onJudged: (judged: Judged) => Promise<void>;
+  rows: Map<number, Row>;
+  onChanged: (row: Row, action: VerdictAction) => void;
 }) {
   const [outliers, setOutliers] = useState<ProposalOutliers | null>(null);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  function load() {
-    setLoading(true);
-    setError(null);
-    api
-      .proposalOutliers(proposalId)
-      .then(setOutliers, (err) => setError(errorDetail(err)))
-      .finally(() => setLoading(false));
-  }
-
-  if (!outliers) {
-    return (
-      <div className="outliers">
-        <button className="link" onClick={load} disabled={loading}>
-          {loading ? "Loading outliers…" : "Show outliers"}
-        </button>
-        {error && <p className="error">{error}</p>}
-      </div>
+  useEffect(() => {
+    let cancelled = false;
+    api.proposalOutliers(proposalId).then(
+      (o) => {
+        if (!cancelled) setOutliers(o);
+      },
+      (err) => {
+        if (!cancelled) setError(errorDetail(err));
+      }
     );
-  }
+    return () => {
+      cancelled = true;
+    };
+  }, [proposalId]);
+
+  if (error) return <p className="error">{error}</p>;
+  if (!outliers) return <p className="muted">Loading what the proposal gets wrong…</p>;
   return (
-    <div className="outliers">
-      <p className="muted">
-        Changed your mind about one? Rejudge it here. The numbers above stay as tested; run Test with Jev again to
-        score the proposal against your new verdicts.
-      </p>
-      <OutlierList title="Newly wrong" items={outliers.newly_wrong} codeId={codeId} onJudged={onJudged} />
-      <OutlierList title="Still wrong" items={outliers.still_wrong} codeId={codeId} onJudged={onJudged} />
+    <div className="pp-outliers">
+      <div className="pp-outlier-cols">
+        <OutlierList title="Newly wrong" items={outliers.newly_wrong} codeId={codeId} rows={rows} onChanged={onChanged} />
+        <OutlierList title="Still wrong" items={outliers.still_wrong} codeId={codeId} rows={rows} onChanged={onChanged} />
+      </div>
       <p className="muted">
         {outliers.fixed} fixed · {outliers.agreeing} agreeing throughout
-        {outliers.unscored > 0 ? ` · ${outliers.unscored} without an answer` : ""}
+        {outliers.unscored > 0 ? ` · ${outliers.unscored} without an answer` : ""}. The numbers stay as tested; Test
+        again to score your new verdicts.
       </p>
-      <button className="link" onClick={() => setOutliers(null)}>
-        Hide outliers
-      </button>
     </div>
   );
 }
@@ -664,12 +865,7 @@ function HistoryItem({ proposal, canRollBack, onDecided, onNotice }: HistoryItem
     try {
       await api.rollbackProposal(proposal.id);
       setConfirming(false);
-      const applied = proposal.applied ?? {};
-      onNotice(
-        applied.name !== undefined || applied.definition !== undefined
-          ? "Proposal rolled back. The code's query needs a new embedding before Find more works for it."
-          : "Proposal rolled back."
-      );
+      onNotice("Proposal rolled back.");
       await onDecided();
     } catch (err) {
       setError(errorDetail(err));
