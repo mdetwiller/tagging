@@ -170,66 +170,6 @@ select {
   color: #0969da;
 }
 
-.bulk-bar {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 10px;
-  margin-bottom: 10px;
-  background: #ddf4ff;
-  border: 1px solid #54aeff;
-  border-radius: 6px;
-}
-
-.row-list ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.select-all {
-  display: block;
-  margin: 4px 0;
-  color: #57606a;
-}
-
-.divider {
-  margin: 20px 0 8px;
-  padding-bottom: 4px;
-  border-bottom: 2px solid #d0d7de;
-  font-weight: 600;
-  color: #57606a;
-}
-
-.hl-row {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  padding: 8px 10px;
-  margin-bottom: 6px;
-  background: #fff;
-  border: 1px solid #d0d7de;
-  border-left: 4px solid #d0d7de;
-  border-radius: 4px;
-}
-
-.hl-row.final-yes {
-  border-left-color: #1a7f37;
-}
-
-.hl-row.final-no {
-  border-left-color: #b42318;
-}
-
-.hl-body {
-  flex: 1;
-  min-width: 0;
-}
-
 .hl-meta {
   display: flex;
   flex-wrap: wrap;
@@ -253,13 +193,6 @@ select {
   overflow: hidden;
 }
 
-.hl-codes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  align-items: center;
-}
-
 .chip {
   display: inline-flex;
   align-items: center;
@@ -281,44 +214,6 @@ select {
   padding: 0 6px;
 }
 
-.hl-actions {
-  display: flex;
-  gap: 4px;
-}
-
-.hl-actions button {
-  width: 32px;
-}
-
-.hl-actions .accept.on {
-  background: #1a7f37;
-  color: #fff;
-}
-
-.hl-actions .reject.on {
-  background: #b42318;
-  color: #fff;
-}
-
-.hl-actions .star.on {
-  background: #b7791f;
-  color: #fff;
-}
-
-.hl-actions button.facilitator {
-  width: auto;
-  font-size: 0.8rem;
-}
-
-.marked-line {
-  list-style: none;
-  padding: 8px;
-  border: 1px dashed #c8c8c8;
-  border-radius: 6px;
-  margin: 6px 0;
-  color: #555;
-}
-
 .facilitator-turns {
   margin-top: 16px;
 }
@@ -331,24 +226,6 @@ select {
   list-style: none;
   padding: 8px 0;
   border-bottom: 1px solid #eee;
-}
-
-.source {
-  padding: 0 6px;
-  border-radius: 8px;
-  font-size: 0.8rem;
-  background: #eaeef2;
-  color: #57606a;
-}
-
-.source-search {
-  background: #ddf4ff;
-  color: #0969da;
-}
-
-.source-random {
-  background: #fff8c5;
-  color: #9a6700;
 }
 
 .family-note {
@@ -392,7 +269,6 @@ select {
   margin: 0 0 12px;
   font-variant-numeric: tabular-nums;
 }
-
 
 .proposal-rationale {
   white-space: pre-wrap;
@@ -717,30 +593,6 @@ button.link:disabled {
 .badge-stale {
   background: #fff8c5;
   color: #9a6700;
-}
-
-.bulk-view {
-  margin: 12px 0;
-  padding: 8px 12px;
-  border: 1px solid #d0d7de;
-  border-radius: 6px;
-}
-
-.bulk-view h3,
-.bulk-view h4 {
-  margin: 4px 0;
-}
-
-.bulk-view p {
-  margin: 4px 0;
-}
-
-.bulk-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin: 6px 0;
 }
 
 /* Verdict control: ☆ · Yes · Edge case · No · F (colours from plan/ux-redesign/prototype.html) */
@@ -1567,4 +1419,117 @@ select.deck-addcode {
 .deck-below-meta {
   font-size: 11px;
   margin-bottom: 2px;
+}
+
+/* Tagged page (prototype tab 4): checklist, score bands, corrections. */
+.tagged-corrections {
+  margin: 10px 0;
+}
+
+.tagged-corrections > .muted {
+  margin: 0 0 4px;
+}
+
+.tagged-dismiss {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+.checklist {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  margin: 4px 0 4px;
+  font-size: 13px;
+}
+
+.checklist span {
+  white-space: nowrap;
+}
+
+.checklist span.ok {
+  color: #2d6a3c;
+}
+
+.band {
+  margin-top: 20px;
+}
+
+.band-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: #555;
+}
+
+.band-done {
+  color: #2d6a3c;
+}
+
+.band-caret {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #666;
+  cursor: pointer;
+}
+
+.band-empty {
+  margin: 0;
+  font-size: 13px;
+}
+
+.spot-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.spot-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 5px 0;
+  padding: 9px 12px;
+  border: 1px solid #eee;
+  border-radius: 8px;
+}
+
+.spot-score {
+  width: 34px;
+  color: #999;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.spot-text {
+  flex: 1;
+  min-width: 240px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.tagged-all {
+  margin-top: 20px;
+  font-size: 13px;
+}
+
+.tagged-list {
+  margin-top: 8px;
+}
+
+.tagged-pages {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
 }

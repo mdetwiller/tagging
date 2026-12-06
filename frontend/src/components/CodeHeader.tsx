@@ -30,7 +30,10 @@ interface Props {
   onResumeBulk: (runId: number) => Promise<void>;
   /** After a bulk run starts, resumes or is cancelled. */
   onBulkChanged: () => void | Promise<void>;
-  onMarkComplete?: () => void;
+  /** Tagged: "Mark complete", the filled button. */
+  onMarkComplete?: () => Promise<void>;
+  /** Finished: a quiet "Reopen" in its place. */
+  onReopen?: () => Promise<void>;
   onToggleCorrections?: () => void;
   correctionsOpen?: boolean;
 }
@@ -135,6 +138,7 @@ export default function CodeHeader({
   onResumeBulk,
   onBulkChanged,
   onMarkComplete,
+  onReopen,
   onToggleCorrections,
   correctionsOpen,
 }: Props) {
@@ -282,8 +286,13 @@ export default function CodeHeader({
         <div className="ch-buttons">
           {driftButton(false)}
           {stage === "tagged" && bulkState === "done" && onMarkComplete && (
-            <button className="btn-primary" onClick={onMarkComplete}>
+            <button className="btn-primary" onClick={() => act(onMarkComplete)} disabled={busy}>
               Mark complete
+            </button>
+          )}
+          {stage === "finished" && onReopen && (
+            <button className="btn-quiet" onClick={() => act(onReopen)} disabled={busy}>
+              Reopen
             </button>
           )}
         </div>

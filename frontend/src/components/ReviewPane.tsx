@@ -1,27 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorDetail } from "../lib/api";
+import { mapSpotRows, replaceRow } from "../lib/rows";
 import { addToSession, clearSession, sessionIds } from "../lib/session";
 import { stageOf } from "../lib/stage";
 import { isVerdict, type VerdictAction } from "../lib/verdict";
-import type {
-  BulkOverviewEntry,
-  BulkState,
-  Codebook,
-  CodeOut,
-  Proposal,
-  ReviewData,
-  Row,
-  RowSource,
-  RunStatus,
-  SpotCheck,
-} from "../lib/types";
-import BulkBar from "./BulkBar";
+import type { BulkOverviewEntry, BulkState, Codebook, CodeOut, Proposal, ReviewData, Row, RunStatus, SpotCheck } from "../lib/types";
 import CodeHeader from "./CodeHeader";
-import BulkTaggingView, { type RenderRows } from "./BulkTaggingView";
-import { mapSpotRows, patchJudged } from "../lib/rows";
 import FamilyNote from "./FamilyNote";
 import ProposalPanel, { type DriftState } from "./ProposalPanel";
 import ReviewDeck from "./ReviewDeck";
+import TaggedView, { TaggedCorrections } from "./TaggedView";
 
 interface Props {
   codeId: number;
@@ -60,34 +48,6 @@ interface Props {
   correctionsSeq: number;
 }
 
-type Section = "found" | "below_threshold" | "random" | "spot_check" | "above" | "corrections";
-
-/** A row marked as a facilitator turn in this view: it keeps its place, with an undo line. */
-interface JustMarked {
-  section: Section;
-  index: number;
-  row: Row;
-}
-
-export interface Judged {
-  codeId: number;
-  highlightIds: number[];
-  applied: boolean;
-  /** Set by a star, which also applies the code. */
-  starred?: boolean;
-}
-
-const SOURCE_LABELS: Record<RowSource, { label: string; title: string }> = {
-  sample: { label: "sample", title: "From the latest sample run" },
-  search: { label: "search", title: "A similarity pick from Find more" },
-  random: { label: "random", title: "A random pick from Find more" },
-  bulk: { label: "bulk", title: "From the code's bulk run" },
-};
-
-function formatNumber(x: number | null, digits = 2): string {
-  return x === null ? "—" : x.toFixed(digits);
-}
-
 export default function ReviewPane({
   codeId,
   codebook,
@@ -111,19 +71,19 @@ export default function ReviewPane({
 }: Props) {
   const [data, setData] = useState<ReviewData | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<Set<number>>(new Set());
   // Distinct highlights judged for this code since its last "Check for drift" (lib/session.ts).
   const [sessionCount, setSessionCount] = useState(() => sessionIds(codeId).size);
   const [noteOpen, setNoteOpen] = useState(false);
   // The note stays mounted once opened, so a save still in flight when collapsed can report.
   const [noteMounted, setNoteMounted] = useState(false);
-  const [belowOpen, setBelowOpen] = useState(false);
-  const [justMarked, setJustMarked] = useState<Map<number, JustMarked>>(new Map());
   const [bulk, setBulk] = useState<BulkState | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
-  // The spot-check and the bulk run it was drawn from; it is dropped once that run is no longer current.
+  // The spot-check and the bulk run it was drawn from, fetched once per visit and then patched
+  // locally: a refetch after a verdict would draw other highlights. It is dropped once that run
+  // is no longer current.
   const [spotCheck, setSpotCheck] = useState<SpotCheck | null>(null);
   const [spotCheckRunId, setSpotCheckRunId] = useState<number | null>(null);
+  const [spotCheckError, setSpotCheckError] = useState<string | null>(null);
   if (spotCheck !== null && bulk !== null && (bulk.state === "stale" || bulk.run?.id !== spotCheckRunId)) {
     setSpotCheck(null);
     setSpotCheckRunId(null);
@@ -134,18 +94,15 @@ export default function ReviewPane({
     setSeenCorrectionsSeq(correctionsSeq);
     if (correctionsSeq > 0) setShowCorrections(true);
   }
-  // Reviewing, Ready and Out of date judge on the deck; Tagged and Finished keep the bulk view.
+  // Reviewing, Ready and Out of date judge on the deck; Tagged and Finished on the spot-check.
   const stage = overview
     ? stageOf(overview)
     : bulk?.state === "done" || bulk?.state === "running"
       ? "tagged"
       : "reviewing";
   const deckStage = stage === "reviewing" || stage === "ready" || stage === "out_of_date";
-  // Highlights the Bulk view lists, so a review refetch keeps their selection.
-  const bulkShownRef = useRef<Set<number>>(new Set());
-  const onBulkShownChange = useCallback((ids: number[]) => {
-    bulkShownRef.current = new Set(ids);
-  }, []);
+  // A running bulk run shows only the header's progress bar.
+  const spotRunId = !deckStage && bulk?.state === "done" ? (bulk.run?.id ?? null) : null;
 
   // Only the newest review request may set data, so a slow older response can't overwrite it.
   const requestRef = useRef(0);
@@ -164,12 +121,6 @@ export default function ReviewPane({
         const overlay = (rows: Row[]) => rows.map((r) => patches.current.get(r.highlight_id)?.row ?? r);
         setData({ ...d, deck: overlay(d.deck), deck_below: overlay(d.deck_below) });
         setError(null);
-        const shown = new Set([...d.found, ...d.below_threshold, ...d.random].map((r) => r.highlight_id));
-        for (const id of bulkShownRef.current) shown.add(id);
-        setSelected((prev) => {
-          const kept = [...prev].filter((id) => shown.has(id));
-          return kept.length === prev.size ? prev : new Set(kept);
-        });
       },
       (err) => {
         if (request === requestRef.current) setError(errorDetail(err));
@@ -204,21 +155,30 @@ export default function ReviewPane({
     };
   }, [fetchReview, fetchBulk, codebook, refreshKey]);
 
-  /** `judged` is the code and highlights of a judgment just written, or null for a status change. */
-  const afterChange = useCallback(
-    async (judged: Judged | null) => {
-      if (judged && judged.codeId === codeId) {
-        for (const id of judged.highlightIds) addToSession(codeId, id);
-        setSessionCount(sessionIds(codeId).size);
+  // One draw per bulk run per visit; never refetched after a verdict.
+  const spotRequested = useRef<number | null>(null);
+  useEffect(() => {
+    if (spotRunId === null || spotRequested.current === spotRunId) return;
+    spotRequested.current = spotRunId;
+    let cancelled = false;
+    api.spotCheck(codeId).then(
+      (drawn) => {
+        if (cancelled) return;
+        setSpotCheck(drawn);
+        setSpotCheckRunId(spotRunId);
+        setSpotCheckError(null);
+      },
+      (err) => {
+        if (cancelled) return;
+        spotRequested.current = null;
+        setSpotCheckError(errorDetail(err));
       }
-      if (judged) {
-        setSpotCheck((prev) => prev && mapSpotRows(prev, (rows) => patchJudged(rows, judged, codeId)));
-      }
-      await Promise.all([fetchReview(), fetchBulk()]);
-      onChanged();
-    },
-    [codeId, fetchReview, fetchBulk, onChanged]
-  );
+    );
+    return () => {
+      cancelled = true;
+      if (spotRequested.current === spotRunId) spotRequested.current = null;
+    };
+  }, [codeId, spotRunId]);
 
   /** A deck or below-threshold row changed: patch it in place, so the current card stays, and
    * refetch in the background for the unlock, the code list and the other sections. */
@@ -238,32 +198,23 @@ export default function ReviewPane({
     [codeId, fetchReview, fetchBulk, onChanged]
   );
 
-  async function markFacilitator(row: Row, section: Section, index: number) {
-    await api.setFacilitator([row.highlight_id], true);
-    setJustMarked((prev) => new Map(prev).set(row.highlight_id, { section, index, row }));
-    await afterChange(null);
+  /** A verdict on the Tagged page (a band, the tagged list or a correction): patch the
+   * spot-check in place, count it in the session, and refresh the header and code list. */
+  function taggedRowChanged(row: Row, action: VerdictAction) {
+    setSpotCheck((prev) => prev && mapSpotRows(prev, (rows) => replaceRow(rows, row)));
+    if (isVerdict(action, row)) {
+      addToSession(codeId, row.highlight_id);
+      setSessionCount(sessionIds(codeId).size);
+    }
+    fetchReview();
+    fetchBulk();
+    onChanged();
   }
 
   async function unmarkFacilitator(highlightId: number) {
     await api.setFacilitator([highlightId], false);
-    setJustMarked((prev) => {
-      const next = new Map(prev);
-      next.delete(highlightId);
-      return next;
-    });
-    await afterChange(null);
-  }
-
-  async function afterBulk(judged: Judged | null) {
-    await afterChange(judged);
-    setSelected(new Set());
-  }
-
-  async function loadSpotCheck() {
-    const runId = bulk?.run?.id ?? null;
-    const drawn = await api.spotCheck(codeId);
-    setSpotCheck(drawn);
-    setSpotCheckRunId(runId);
+    await Promise.all([fetchReview(), fetchBulk()]);
+    onChanged();
   }
 
   async function bulkChanged() {
@@ -271,8 +222,24 @@ export default function ReviewPane({
     onBulkChanged();
   }
 
+  async function markComplete() {
+    const shown = spotCheck ? [...spotCheck.bands.flatMap((b) => b.rows), ...spotCheck.below_threshold] : [];
+    await api.markComplete(codeId, null, shown.map((r) => r.highlight_id));
+    await bulkChanged();
+  }
+
+  async function reopen() {
+    await api.reopenCode(codeId);
+    await bulkChanged();
+  }
+
+  async function dismissed() {
+    setShowCorrections(false);
+    await bulkChanged();
+  }
+
   /** A verdict given in the proposal panel. Its rows carry no deck fields (source, other codes),
-   * so only the verdict fields are laid over a deck row; otherwise the deck's rule applies. */
+   * so only the verdict fields are laid over a deck or spot-check row; otherwise the deck's rule applies. */
   function proposalRowChanged(row: Row, action: VerdictAction) {
     const verdict = {
       human: row.human,
@@ -281,6 +248,8 @@ export default function ReviewPane({
       starred: row.starred,
       facilitator: row.facilitator,
     };
+    const patch = (rows: Row[]) => rows.map((r) => (r.highlight_id === row.highlight_id ? { ...r, ...verdict } : r));
+    setSpotCheck((prev) => prev && mapSpotRows(prev, patch));
     const shown = data ? [...data.deck, ...data.deck_below].find((r) => r.highlight_id === row.highlight_id) : undefined;
     if (shown) {
       rowChanged({ ...shown, ...verdict }, action);
@@ -290,8 +259,6 @@ export default function ReviewPane({
       addToSession(codeId, row.highlight_id);
       setSessionCount(sessionIds(codeId).size);
     }
-    const patch = (rows: Row[]) => rows.map((r) => (r.highlight_id === row.highlight_id ? { ...r, ...verdict } : r));
-    setSpotCheck((prev) => prev && mapSpotRows(prev, patch));
     fetchReview();
     fetchBulk();
     onChanged();
@@ -303,61 +270,14 @@ export default function ReviewPane({
     setSessionCount(0);
   }
 
-  function toggle(id: number) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
-  function toggleAll(rows: Row[], on: boolean) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      for (const r of rows) {
-        if (on) next.add(r.highlight_id);
-        else next.delete(r.highlight_id);
-      }
-      return next;
-    });
-  }
-
   if (error && !data) return <p className="error">{error}</p>;
   if (!data) return <p className="muted">Loading review…</p>;
 
   const liveBulk = run?.summary?.kind === "bulk" && run.summary.code_id === codeId ? run : null;
   const otherCodes = activeCodes.filter((c) => c.id !== codeId);
-  const rowProps = {
-    codeId,
-    otherCodes,
-    selected,
-    justMarked,
-    onToggle: toggle,
-    onJudged: afterChange,
-    onUnstarred: async (highlightId: number) => {
-      const unstar = (rows: Row[]) =>
-        rows.map((r) => (r.highlight_id === highlightId ? { ...r, starred: false } : r));
-      setSpotCheck((prev) => prev && mapSpotRows(prev, unstar));
-      await afterChange(null);
-    },
-    onFacilitator: markFacilitator,
-    onUndoFacilitator: unmarkFacilitator,
-  };
-  const renderBulkRows: RenderRows = (title, section, rows, empty) => (
-    <RowList
-      title={title}
-      section={section}
-      rows={rows.filter((r) => !justMarked.has(r.highlight_id))}
-      empty={empty}
-      onToggleAll={toggleAll}
-      {...rowProps}
-    />
-  );
-  const showBulkView = bulk !== null && (bulk.state === "done" || bulk.state === "interrupted" || bulk.state === "stale");
-  const facilitatorRows = data.facilitator.filter((r) => !justMarked.has(r.highlight_id));
   const family = codebook.codes.find((p) => p.id === codeId || p.children.some((c) => c.id === codeId));
   const code = family && (family.id === codeId ? family : family.children.find((c) => c.id === codeId));
+  const complete = overview?.complete ?? bulk?.complete ?? false;
 
   const proposalPanel = (
     <ProposalPanel
@@ -390,9 +310,19 @@ export default function ReviewPane({
           onStartBulk={onStartBulk}
           onResumeBulk={onResumeBulk}
           onBulkChanged={bulkChanged}
+          onMarkComplete={markComplete}
+          onReopen={reopen}
           onToggleCorrections={() => setShowCorrections((open) => !open)}
           correctionsOpen={showCorrections}
         >
+          {!deckStage && showCorrections && overview.corrections > 0 && (
+            <TaggedCorrections
+              codeId={codeId}
+              threshold={code.threshold}
+              onRowChanged={taggedRowChanged}
+              onDismissed={dismissed}
+            />
+          )}
           {proposalPanel}
         </CodeHeader>
       ) : (
@@ -403,6 +333,15 @@ export default function ReviewPane({
       )}
       {bulkError && <p className="error">{bulkError}</p>}
       {error && <p className="error">{error}</p>}
+      {spotRunId !== null && (
+        <TaggedView
+          codeId={codeId}
+          spotCheck={spotCheck}
+          spotCheckError={spotCheckError}
+          complete={complete}
+          onRowChanged={taggedRowChanged}
+        />
+      )}
       {family && (
         <details
           className="family-note-panel"
@@ -414,12 +353,10 @@ export default function ReviewPane({
           }}
         >
           <summary>Family notes: {family.name}</summary>
-          {noteMounted && (
-            <FamilyNote codeId={family.id} open={noteOpen} />
-          )}
+          {noteMounted && <FamilyNote codeId={family.id} open={noteOpen} />}
         </details>
       )}
-      {deckStage ? (
+      {deckStage && (
         <ReviewDeck
           codeId={codeId}
           threshold={data.code.threshold}
@@ -432,161 +369,21 @@ export default function ReviewPane({
           onFindMore={() => onStartRun(codeId)}
           findMoreBlocked={run?.status === "running" ? "Another run is running" : null}
         />
-      ) : (
-        <>
-        {showBulkView && bulk && (
-          <BulkTaggingView
-            codeId={codeId}
-            bulk={bulk}
-            spotCheck={spotCheck}
-            onLoadSpotCheck={loadSpotCheck}
-            showCorrections={showCorrections}
-            onCloseCorrections={() => setShowCorrections(false)}
-            onBulkChanged={bulkChanged}
-            onShownChange={onBulkShownChange}
-            renderRows={renderBulkRows}
-          />
-        )}
-        {selected.size > 0 && (
-          <BulkBar
-            codeId={codeId}
-            selectedIds={[...selected]}
-            activeCodes={activeCodes}
-            onDone={afterBulk}
-            onClear={() => setSelected(new Set())}
-          />
-        )}
-        <RowList
-          title="Found"
-          section="found"
-          rows={data.found}
-          empty="Nothing found yet."
-          onToggleAll={toggleAll}
-          {...rowProps}
-        />
-        {data.below_threshold.length > 0 && (
-          <details className="below-threshold" open={belowOpen} onToggle={(e) => setBelowOpen(e.currentTarget.open)}>
-            <summary>Below threshold ({data.below_threshold.length})</summary>
-            <RowList
-              title="Below threshold"
-              section="below_threshold"
-              rows={data.below_threshold}
-              empty=""
-              onToggleAll={toggleAll}
-              {...rowProps}
-            />
-          </details>
-        )}
-        <div className="divider">Random sample</div>
-        <RowList
-          title="Random sample"
-          section="random"
-          rows={data.random}
-          empty="No random sample."
-          onToggleAll={toggleAll}
-          {...rowProps}
-        />
-        </>
       )}
-      {facilitatorRows.length > 0 && (
+      {data.facilitator.length > 0 && (
         <details className="facilitator-turns">
-          <summary>Facilitator turns ({facilitatorRows.length})</summary>
+          <summary>Facilitator turns ({data.facilitator.length})</summary>
           <p className="muted">
             Left out of every code's review, sample runs, Find more, agreement and Jev's examples.
           </p>
           <ul>
-            {facilitatorRows.map((r) => (
+            {data.facilitator.map((r) => (
               <FacilitatorRow key={r.highlight_id} row={r} onUnmark={unmarkFacilitator} />
             ))}
           </ul>
         </details>
       )}
     </div>
-  );
-}
-
-interface RowListProps {
-  title: string;
-  section: Section;
-  rows: Row[];
-  empty: string;
-  codeId: number;
-  otherCodes: CodeOut[];
-  selected: Set<number>;
-  justMarked: Map<number, JustMarked>;
-  onToggle: (id: number) => void;
-  onToggleAll: (rows: Row[], on: boolean) => void;
-  onJudged: (judged: Judged) => Promise<void>;
-  onUnstarred: (highlightId: number) => Promise<void>;
-  onFacilitator: (row: Row, section: Section, index: number) => Promise<void>;
-  onUndoFacilitator: (highlightId: number) => Promise<void>;
-}
-
-type ListItem = { kind: "row"; row: Row; index: number } | { kind: "marked"; row: Row };
-
-function RowList({
-  title,
-  section,
-  rows,
-  empty,
-  onToggleAll,
-  justMarked,
-  onFacilitator,
-  onUndoFacilitator,
-  ...rowProps
-}: RowListProps) {
-  const items: ListItem[] = rows.map((row, index) => ({ kind: "row", row, index }));
-  const marked = [...justMarked.values()].filter((m) => m.section === section).sort((a, b) => a.index - b.index);
-  for (const m of marked) items.splice(Math.min(m.index, items.length), 0, { kind: "marked", row: m.row });
-  if (items.length === 0) return <p className="muted">{empty}</p>;
-  const allOn = rows.length > 0 && rows.every((r) => rowProps.selected.has(r.highlight_id));
-  return (
-    <div className="row-list">
-      <label className="select-all">
-        <input type="checkbox" checked={allOn} onChange={(e) => onToggleAll(rows, e.target.checked)} /> Select all{" "}
-        {title.toLowerCase()} ({rows.length})
-      </label>
-      <ul>
-        {items.map((item) =>
-          item.kind === "row" ? (
-            <HighlightRow
-              key={item.row.highlight_id}
-              row={item.row}
-              onFacilitator={() => onFacilitator(item.row, section, item.index)}
-              {...rowProps}
-            />
-          ) : (
-            <MarkedLine key={item.row.highlight_id} row={item.row} onUndo={onUndoFacilitator} />
-          )
-        )}
-      </ul>
-    </div>
-  );
-}
-
-function MarkedLine({ row, onUndo }: { row: Row; onUndo: (highlightId: number) => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function undo() {
-    setBusy(true);
-    setError(null);
-    try {
-      await onUndo(row.highlight_id);
-    } catch (err) {
-      setError(errorDetail(err));
-      setBusy(false);
-    }
-  }
-
-  return (
-    <li className="marked-line">
-      <span>#{row.highlight_id} marked as a facilitator turn.</span>{" "}
-      <button onClick={undo} disabled={busy}>
-        Undo
-      </button>
-      {error && <p className="error">{error}</p>}
-    </li>
   );
 }
 
@@ -616,187 +413,6 @@ function FacilitatorRow({ row, onUnmark }: { row: Row; onUnmark: (highlightId: n
         Not a facilitator turn
       </button>
       {error && <p className="error">{error}</p>}
-    </li>
-  );
-}
-
-interface HighlightRowProps {
-  row: Row;
-  codeId: number;
-  otherCodes: CodeOut[];
-  selected: Set<number>;
-  onToggle: (id: number) => void;
-  onJudged: (judged: Judged) => Promise<void>;
-  onUnstarred: (highlightId: number) => Promise<void>;
-  onFacilitator: () => Promise<void>;
-}
-
-function HighlightRow({
-  row,
-  codeId,
-  otherCodes,
-  selected,
-  onToggle,
-  onJudged,
-  onUnstarred,
-  onFacilitator,
-}: HighlightRowProps) {
-  const [expanded, setExpanded] = useState(false);
-  const [picking, setPicking] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function judge(targetCodeId: number, applied: boolean) {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.judge({ code_id: targetCodeId, highlight_ids: [row.highlight_id], applied });
-      setPicking(false);
-      await onJudged({ codeId: targetCodeId, highlightIds: [row.highlight_id], applied });
-    } catch (err) {
-      setError(errorDetail(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function star() {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.star(codeId, row.highlight_id, !row.starred);
-      if (row.starred) await onUnstarred(row.highlight_id);
-      else await onJudged({ codeId, highlightIds: [row.highlight_id], applied: true, starred: true });
-    } catch (err) {
-      setError(errorDetail(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function markFacilitator() {
-    setBusy(true);
-    setError(null);
-    try {
-      await onFacilitator();
-    } catch (err) {
-      setError(errorDetail(err));
-      setBusy(false);
-    }
-  }
-
-  const applied = row.other_codes.filter((c) => c.final === true);
-  const appliedIds = new Set(applied.map((c) => c.code_id));
-  const pickable = otherCodes.filter((c) => !appliedIds.has(c.id));
-  const finalClass = row.final === true ? " final-yes" : row.final === false ? " final-no" : "";
-
-  return (
-    <li
-      id={`hl-${row.highlight_id}`}
-      className={`hl-row${finalClass}`}
-    >
-      <input
-        type="checkbox"
-        checked={selected.has(row.highlight_id)}
-        onChange={() => onToggle(row.highlight_id)}
-        aria-label={`Select highlight ${row.highlight_id}`}
-      />
-      <div className="hl-body">
-        <div className="hl-meta">
-          <span>#{row.highlight_id}</span>
-          <span>conv {row.conversation_id ?? "—"}</span>
-          <span title="AI probability">AI {formatNumber(row.ai_probability)}</span>
-          <span title="Your judgment">
-            Human {row.human === "applied" ? "✓" : row.human === "not_applied" ? "✗" : "—"}
-          </span>
-          <span>{row.status}</span>
-          {row.source && (
-            <span className={`source source-${row.source}`} title={SOURCE_LABELS[row.source].title}>
-              {SOURCE_LABELS[row.source].label}
-            </span>
-          )}
-        </div>
-        <p
-          className={`hl-text${expanded ? "" : " clamped"}`}
-          onClick={() => setExpanded((e) => !e)}
-          title={expanded ? "Click to collapse" : "Click to expand"}
-        >
-          {row.text}
-        </p>
-        <div className="hl-codes">
-          {applied.map((c) => (
-            <span key={c.code_id} className="chip">
-              {c.name}
-              <button onClick={() => judge(c.code_id, false)} disabled={busy} aria-label={`Remove ${c.name}`}>
-                ×
-              </button>
-            </span>
-          ))}
-          {picking ? (
-            <select
-              value=""
-              disabled={busy}
-              onChange={(e) => {
-                if (e.target.value) judge(Number(e.target.value), true);
-              }}
-              onBlur={() => setPicking(false)}
-              autoFocus
-              aria-label="Apply another code"
-            >
-              <option value="">Pick a code…</option>
-              {pickable.map((c) => (
-                <option key={c.id} value={String(c.id)}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <button className="add-code" onClick={() => setPicking(true)} disabled={busy}>
-              + code
-            </button>
-          )}
-        </div>
-        {error && <p className="error">{error}</p>}
-      </div>
-      <div className="hl-actions">
-        <button
-          className={`star${row.starred ? " on" : ""}`}
-          onClick={star}
-          disabled={busy}
-          title={
-            row.starred
-              ? "Starred as a good example; click to unstar (the accept stays)"
-              : "Star as a good example of this code (up to 5): accepts it, and Jev always sees it as one that fits"
-          }
-          aria-pressed={row.starred}
-        >
-          {row.starred ? "★" : "☆"}
-        </button>
-        <button
-          className={`accept${row.human === "applied" ? " on" : ""}`}
-          onClick={() => judge(codeId, true)}
-          disabled={busy}
-          title="Accept: this code applies"
-        >
-          ✓
-        </button>
-        <button
-          className={`reject${row.human === "not_applied" ? " on" : ""}`}
-          onClick={() => judge(codeId, false)}
-          disabled={busy}
-          title="Reject: this code does not apply"
-        >
-          ✗
-        </button>
-        <button
-          className="facilitator"
-          onClick={markFacilitator}
-          disabled={busy}
-          title="Facilitator turn: leave this highlight out of tagging for every code"
-        >
-          Facilitator
-        </button>
-      </div>
     </li>
   );
 }

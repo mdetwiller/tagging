@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errorDetail } from "../lib/api";
 import type { AllCorrections, Row } from "../lib/types";
+import { jevSaid, youSaid } from "../lib/rows";
 import ClampText from "./ClampText";
 import VerdictControl from "./VerdictControl";
 
@@ -11,17 +12,6 @@ interface Props {
   refreshKey: unknown;
   /** A verdict was given here: the overview and the open code page refetch. */
   onJudged: () => void;
-}
-
-function youSaid(row: Row): string {
-  if (row.human === "not_applied") return "No";
-  return row.edge_case ? "Edge case" : "Yes";
-}
-
-function jevSaid(row: Row, threshold: number | undefined): string {
-  if (row.ai_probability === null) return "Jev has no answer";
-  const tagged = threshold !== undefined && row.ai_probability >= threshold;
-  return `Jev ${row.ai_probability.toFixed(2)}, ${tagged ? "tagged" : "not tagged"}`;
 }
 
 /** "N corrections waiting ▸": opens, in place, only the corrected highlights of finished codes. */
