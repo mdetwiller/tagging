@@ -501,3 +501,39 @@ def test_deck_order_stable(client, db, codes, highlights):
 
 def test_deck_without_runs_is_empty(client, codes):
     assert client.get(f"/codes/{codes['A']}/review").json()["deck"] == []
+
+
+def test_deck_below_keeps_judged_and_random_picks(client, db, codes, highlights):
+    s = _deck_setup(db, codes, highlights)
+    h, a = s["h"], s["code"]
+    # h5 (p 0.3) judged Yes moves to found, but stays in deck_below.
+    judgments.judge(db, a, [h[5]], True)
+    try:
+        body = client.get(f"/codes/{a}/review").json()
+    finally:
+        judgments.set_facilitator(db, [h[7]], False)
+    # Highest p first: h5 0.3, then the random pick h4 0.1.
+    assert _ids(body["deck_below"]) == [h[5], h[4]]
+    assert body["deck_below"][0]["human"] == "applied"
+    assert not set(_ids(body["deck"])) & set(_ids(body["deck_below"]))
+
+
+def test_deck_below_unanswered_last(client, db, codes, highlights):
+    a, hl, h = codes["A"], highlights, [x[0] for x in highlights]
+    run = _run_rows(db, a, [(h[8], "similarity"), (h[9], "similarity"), (h[10], "random")])
+    _ai(db, a, hl[9], 0.2, run)
+    _ai(db, a, hl[10], 0.4, run)
+    body = client.get(f"/codes/{a}/review").json()
+    assert _ids(body["deck_below"]) == [h[10], h[9], h[8]]
+    assert body["deck"] == []
+
+
+def test_deck_unjudged_keep_order_after_verdict(client, db, codes, highlights):
+    a, hl = codes["A"], highlights
+    _sample_run(db, [(hl[i], {a: 0.2 + i / 100}) for i in range(12)])
+    before = _ids(client.get(f"/codes/{a}/review").json()["deck"])
+    judged = before[3]
+    judgments.judge(db, a, [judged], True)
+    after = _ids(client.get(f"/codes/{a}/review").json()["deck"])
+    assert after[:-1] == [x for x in before if x != judged]
+    assert after[-1] == judged
