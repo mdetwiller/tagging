@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { api, errorDetail } from "../lib/api";
 import type { AllCorrections, Row } from "../lib/types";
 import { jevSaid, youSaid } from "../lib/rows";
+import { addToSession } from "../lib/session";
+import { isVerdict, type VerdictAction } from "../lib/verdict";
 import ClampText from "./ClampText";
 import VerdictControl from "./VerdictControl";
 
@@ -10,8 +12,9 @@ interface Props {
   thresholds: Record<number, number>;
   /** Changes whenever corrections may have changed (the bulk overview was refetched). */
   refreshKey: unknown;
-  /** A verdict was given here: the overview and the open code page refetch. */
-  onJudged: () => void;
+  /** A verdict was given here for `codeId` (already counted in that code's session): App
+   * refetches the overview and, if that code's page is open, its review and Tagged page. */
+  onJudged: (codeId: number) => void;
 }
 
 /** "N corrections waiting ▸": opens, in place, only the corrected highlights of finished codes. */
@@ -36,7 +39,7 @@ export default function CorrectionsTray({ thresholds, refreshKey, onJudged }: Pr
     );
   }, [refreshKey]);
 
-  function patchRow(codeId: number, next: Row) {
+  function patchRow(codeId: number, next: Row, action: VerdictAction) {
     setData((prev) =>
       prev && {
         codes: prev.codes.map((c) =>
@@ -44,7 +47,8 @@ export default function CorrectionsTray({ thresholds, refreshKey, onJudged }: Pr
         ),
       }
     );
-    onJudged();
+    if (isVerdict(action, next)) addToSession(codeId, next.highlight_id);
+    onJudged(codeId);
   }
 
   if (error) return <p className="error corrections-tray-error">Corrections: {error}</p>;
@@ -66,7 +70,7 @@ export default function CorrectionsTray({ thresholds, refreshKey, onJudged }: Pr
                   <div className="eyebrow">
                     You said: {youSaid(row)} · {jevSaid(row, thresholds[c.code_id])}
                   </div>
-                  <VerdictControl row={row} codeId={c.code_id} size="small" onChanged={(next) => patchRow(c.code_id, next)} />
+                  <VerdictControl row={row} codeId={c.code_id} size="small" onChanged={(next, action) => patchRow(c.code_id, next, action)} />
                   <ClampText key={row.highlight_id} text={row.text} />
                 </div>
               ))}

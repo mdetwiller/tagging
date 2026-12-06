@@ -16,7 +16,8 @@ interface Props {
   /** The current codebook; a new object (after an edit) triggers a refetch. */
   codebook: Codebook;
   activeCodes: CodeOut[];
-  /** Bumped when a run finishes, so the review data is refetched. */
+  /** Changes when a run finishes or a verdict for this code is given outside its page (the
+   * corrections tray), so the review, bulk state and spot-check are refetched. */
   refreshKey: number;
   /** The newest run, polled by App while it runs. */
   run: RunStatus | null;
@@ -78,9 +79,10 @@ export default function ReviewPane({
   const [noteMounted, setNoteMounted] = useState(false);
   const [bulk, setBulk] = useState<BulkState | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
-  // The spot-check and the bulk run it was drawn from, fetched once per visit and then patched
-  // locally: a refetch after a verdict would draw other highlights. It is dropped once that run
-  // is no longer current.
+  // The spot-check and the bulk run it was drawn from. The draw is seeded by the run and keeps
+  // highlights judged after the run first finished, so a refetch returns the same rows with their
+  // current verdicts; rows are also patched locally for instant feedback. It is dropped once that
+  // run is no longer current.
   const [spotCheck, setSpotCheck] = useState<SpotCheck | null>(null);
   const [spotCheckRunId, setSpotCheckRunId] = useState<number | null>(null);
   const [spotCheckError, setSpotCheckError] = useState<string | null>(null);
@@ -89,6 +91,12 @@ export default function ReviewPane({
   if (spotCheck !== null && bulk !== null && (bulk.state === "stale" || bulk.run?.id !== spotCheckRunId)) {
     setSpotCheck(null);
     setSpotCheckRunId(null);
+  }
+  // A tray verdict for this code (refreshKey changes) may have added to its session.
+  const [seenRefreshKey, setSeenRefreshKey] = useState(refreshKey);
+  if (refreshKey !== seenRefreshKey) {
+    setSeenRefreshKey(refreshKey);
+    setSessionCount(sessionIds(codeId).size);
   }
   const [showCorrections, setShowCorrections] = useState(correctionsSeq > 0);
   const [seenCorrectionsSeq, setSeenCorrectionsSeq] = useState(correctionsSeq);
@@ -157,30 +165,32 @@ export default function ReviewPane({
     };
   }, [fetchReview, fetchBulk, codebook, refreshKey]);
 
-  // One draw per bulk run per visit; never refetched after a verdict.
-  const spotRequested = useRef<number | null>(null);
-  useEffect(() => {
-    if (spotRunId === null || spotRequested.current === spotRunId) return;
-    spotRequested.current = spotRunId;
-    let cancelled = false;
+  // Only the newest spot-check request may set it, so a response from before a verdict can't
+  // overwrite the patched row.
+  const spotRequestRef = useRef(0);
+  const fetchSpotCheck = useCallback(() => {
+    if (spotRunId === null) return;
+    const request = ++spotRequestRef.current;
     api.spotCheck(codeId).then(
       (drawn) => {
-        if (cancelled) return;
+        if (request !== spotRequestRef.current) return;
         setSpotCheck(drawn);
         setSpotCheckRunId(spotRunId);
         setSpotCheckError(null);
       },
       (err) => {
-        if (cancelled) return;
-        spotRequested.current = null;
-        setSpotCheckError(errorDetail(err));
+        if (request === spotRequestRef.current) setSpotCheckError(errorDetail(err));
       }
     );
+  }, [codeId, spotRunId]);
+
+  useEffect(() => {
+    const requests = spotRequestRef;
+    fetchSpotCheck();
     return () => {
-      cancelled = true;
-      if (spotRequested.current === spotRunId) spotRequested.current = null;
+      requests.current++;
     };
-  }, [codeId, spotRunId, spotRetry]);
+  }, [fetchSpotCheck, codebook, refreshKey, spotRetry]);
 
   /** A deck or below-threshold row changed: patch it in place, so the current card stays, and
    * refetch in the background for the unlock, the code list and the other sections. */
@@ -210,12 +220,14 @@ export default function ReviewPane({
     }
     fetchReview();
     fetchBulk();
+    fetchSpotCheck();
     onChanged();
   }
 
   async function unmarkFacilitator(highlightId: number) {
     await api.setFacilitator([highlightId], false);
     await Promise.all([fetchReview(), fetchBulk()]);
+    fetchSpotCheck();
     onChanged();
   }
 
@@ -257,6 +269,7 @@ export default function ReviewPane({
     };
     const patch = (rows: Row[]) => rows.map((r) => (r.highlight_id === row.highlight_id ? { ...r, ...verdict } : r));
     setSpotCheck((prev) => prev && mapSpotRows(prev, patch));
+    fetchSpotCheck();
     const shown = data ? [...data.deck, ...data.deck_below].find((r) => r.highlight_id === row.highlight_id) : undefined;
     if (shown) {
       rowChanged({ ...shown, ...verdict }, action);
@@ -351,7 +364,7 @@ export default function ReviewPane({
         <TaggedView
           codeId={codeId}
           spotCheck={spotCheck}
-          spotCheckError={spotCheckError}
+          spotCheckError={spotCheck === null ? spotCheckError : null}
           onRetrySpotCheck={retrySpotCheck}
           complete={complete}
           onRowChanged={taggedRowChanged}

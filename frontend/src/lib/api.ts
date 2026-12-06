@@ -1,6 +1,5 @@
 import type {
   AcceptProposalRequest,
-  Agreement,
   AllCorrections,
   BulkHighlightsPage,
   BulkOverview,
@@ -8,18 +7,14 @@ import type {
   CodeCompletion,
   CodeEdit,
   CodeOut,
-  CodeRevision,
   CodeVersion,
   Codebook,
-  CodebookVersion,
   DriftResult,
   DriftSpend,
   EmbedResult,
   EmbeddingStatus,
   FamilyNote,
   HighlightHistory,
-  HighlightReviewStatus,
-  HighlightStatusResult,
   ImportResult,
   JudgmentRequest,
   NewCode,
@@ -32,7 +27,6 @@ import type {
   RunStatus,
   ScoreStarted,
   SpotCheck,
-  VersionChange,
 } from "./types";
 
 // Fixed: the backend's CORS allows only http://localhost:5176, and there is no Vite proxy.
@@ -86,17 +80,8 @@ export const api = {
   },
   currentCodebook: () => request<Codebook>("/codebooks/current"),
   addCode: (body: NewCode) => request<CodeOut>("/codes", { method: "POST", body: JSON.stringify(body) }),
-  versions: () => request<CodebookVersion[]>("/codebook_versions"),
-  saveVersion: (name: string) =>
-    request<CodebookVersion>("/codebook_versions", { method: "POST", body: JSON.stringify({ name }) }),
-  versionDiff: (id: number) => request<VersionChange[]>(`/codebook_versions/${id}/diff`),
-  restoreVersion: (id: number) =>
-    request<{ saved_version_id: number; changed_codes: number }>(`/codebook_versions/${id}/restore`, {
-      method: "POST",
-    }),
   editCode: (id: number, changes: CodeEdit) =>
     request<CodeOut>(`/codes/${id}`, { method: "PATCH", body: JSON.stringify(changes) }),
-  codeRevisions: (id: number) => request<CodeRevision[]>(`/codes/${id}/revisions`),
   /** The code's versions, oldest first. */
   codeVersions: (id: number) => request<CodeVersion[]>(`/codes/${id}/versions`),
   /** The researcher's own verdicts on a highlight for the code, oldest first. */
@@ -159,7 +144,6 @@ export const api = {
   dismissFlag: (codeId: number) => request<CodeCompletion>(`/codes/${codeId}/flag/dismiss`, { method: "POST" }),
 
   review: (codeId: number) => request<ReviewData>(`/codes/${codeId}/review`),
-  agreement: (codeId: number) => request<Agreement>(`/codes/${codeId}/agreement`),
   judge: (body: JudgmentRequest) =>
     request<{ written: number }>("/judgments", { method: "POST", body: JSON.stringify(body) }),
   /** Starring also accepts the highlight for the code; unstarring keeps the accept. */
@@ -172,11 +156,6 @@ export const api = {
     request<{ changed: number; facilitator: boolean }>("/facilitator", {
       method: "POST",
       body: JSON.stringify({ highlight_ids: highlightIds, facilitator }),
-    }),
-  setHighlightStatus: (highlightIds: number[], status: HighlightReviewStatus) =>
-    request<HighlightStatusResult>("/highlight_status", {
-      method: "POST",
-      body: JSON.stringify({ highlight_ids: highlightIds, status }),
     }),
 
   /** Drafts a drift proposal (a paid OpenAI call, capped per day), or returns the open one. */

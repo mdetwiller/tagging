@@ -61,6 +61,7 @@ class EmbeddingConfig(BaseModel):
     dir: str
     batch_size: int
     usd_per_million_tokens: float
+    reembed_timeout_seconds: float = 20
 
     @property
     def dir_abspath(self) -> Path:

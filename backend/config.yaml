@@ -25,6 +25,7 @@ embeddings:
   dir: data/embeddings  # TAGGING_EMBEDDINGS_DIR overrides
   batch_size: 256
   usd_per_million_tokens: 0.02
+  reembed_timeout_seconds: 20  # automatic re-embed after an edit: per-request timeout, no retries
 
 drift:
   model: gpt-6.2-sol
@@ -62,4 +63,4 @@ bulk:  # bulk tagging: one code asked about every highlight
   spot_check_band_halfwidth: 0.05  # a band covers [center - halfwidth, center + halfwidth)
   spot_check_below_threshold: 5  # random unjudged highlights the bulk run called below the threshold
   correction_warn_at: 5  # corrections on a bulk-tagged code before the flag turns to a warning
-  page_size: 50  # highlights per page in the Bulk view
+  page_size: 50  # highlights per page in the Tagged page's list of tagged highlights you haven't judged

@@ -44,7 +44,7 @@ def _no_live_embeddings(monkeypatch):
     calling OpenAI. Tests that need it to succeed set embeddings.OpenAIEmbeddingClient again."""
     from app.services import embeddings
 
-    def refuse():
+    def refuse(**kwargs):
         raise RuntimeError("Tests never call the live embeddings API; fake embeddings.OpenAIEmbeddingClient.")
 
     monkeypatch.setattr(embeddings, "OpenAIEmbeddingClient", refuse)

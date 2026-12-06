@@ -37,14 +37,20 @@ class NoCodeVector(LookupError):
 class OpenAIEmbeddingClient:
     """Paid. Never construct this in tests."""
 
-    def __init__(self) -> None:
+    def __init__(self, timeout: float | None = None, max_retries: int | None = None) -> None:
+        """timeout and max_retries left as None keep the OpenAI SDK's defaults."""
         config = get_config()
         api_key = config.openai_api_key()
         if not api_key:
             raise RuntimeError("OPENAI_API_KEY is not set in the environment or backend/.env.")
         from openai import OpenAI
 
-        self._client = OpenAI(api_key=api_key, base_url=config.openai_base_url() or None)
+        limits: dict = {}
+        if timeout is not None:
+            limits["timeout"] = timeout
+        if max_retries is not None:
+            limits["max_retries"] = max_retries
+        self._client = OpenAI(api_key=api_key, base_url=config.openai_base_url() or None, **limits)
         self._model = config.embeddings.model
 
     def embed(self, texts: list[str]) -> tuple[list[list[float]], int]:
@@ -245,11 +251,13 @@ def embed_codes(db_t: Session, client: EmbeddingClient, code_ids: list[int]) -> 
 def reembed_after_change(db_t: Session, code_ids: list[int]) -> None:
     """Re-embeds the queries of codes whose name or definition just changed (a small paid call
     the researcher approved without a prompt). Call only after the change has committed. Never
-    raises: on any failure the codes stay query_stale, so a find-more run gives its usual 409."""
+    raises: on any failure the codes stay query_stale, so a find-more run gives its usual 409.
+    It runs inside the edit's request, so its client has a short timeout and no retries."""
     if not code_ids:
         return
     try:
-        embed_codes(db_t, OpenAIEmbeddingClient(), code_ids)
+        client = OpenAIEmbeddingClient(timeout=get_config().embeddings.reembed_timeout_seconds, max_retries=0)
+        embed_codes(db_t, client, code_ids)
     except Exception as exc:  # noqa: BLE001  the edit is saved; only the refresh failed
         db_t.rollback()
         log.warning("Automatic re-embed of codes %s failed (%s); their queries stay stale.", code_ids, type(exc).__name__)

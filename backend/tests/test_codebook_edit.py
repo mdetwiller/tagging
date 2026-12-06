@@ -221,7 +221,7 @@ def fake_embed(tmp_path, monkeypatch):
     get_config.cache_clear()
     embeddings.clear_cache()
     fake = FakeEmbedClient()
-    monkeypatch.setattr(embeddings, "OpenAIEmbeddingClient", lambda: fake)
+    monkeypatch.setattr(embeddings, "OpenAIEmbeddingClient", lambda **kwargs: fake)
     yield fake
     get_config.cache_clear()
     embeddings.clear_cache()
@@ -248,6 +248,24 @@ def test_patch_threshold_does_not_reembed(client, codes, fake_embed):
     assert client.patch(f"/codes/{cid}", json={"threshold": 0.6}).status_code == 200
     assert client.patch(f"/codes/{cid}", json={"name": _code(cid).name}).status_code == 200
     assert fake_embed.calls == []
+
+
+def test_automatic_reembed_client_has_short_timeout_and_no_retries(client, codes, fake_embed, monkeypatch):
+    """An unreachable OpenAI must not hang an edit for the SDK's default 600 s and retries."""
+    from app.config import get_config
+    from app.services import embeddings
+
+    built: list[dict] = []
+
+    def build(**kwargs):
+        built.append(kwargs)
+        return fake_embed
+
+    monkeypatch.setattr(embeddings, "OpenAIEmbeddingClient", build)
+    cid = codes["rc-child-a1"]
+    assert client.patch(f"/codes/{cid}", json={"definition": "Reworded again."}).status_code == 200
+    assert get_config().embeddings.reembed_timeout_seconds == 20
+    assert built == [{"timeout": 20, "max_retries": 0}]
 
 
 def test_reembed_failure_keeps_edit(client, codes, caplog):

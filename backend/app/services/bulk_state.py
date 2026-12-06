@@ -328,9 +328,12 @@ def spot_check(db_t: Session, db_c: Session, code_id: int, rng: random.Random) -
     (high to low by default), up to `bulk.spot_check_per_band` random highlights the current bulk run called within
     [center - halfwidth, center + halfwidth) (the top band also takes 1.0), and up to
     `bulk.spot_check_below_threshold` it called below the threshold, leaving out facilitator turns
-    and highlights with a verdict. A band wholly below the threshold is left out; one straddling it
-    keeps only calls at or above it; one with no candidates has no rows. Candidates are sorted
-    before sampling, so the same seed gives the same draw. Rows are shaped like review() rows."""
+    and highlights with a verdict for the code made before the run first finished (any verdict
+    while it has not finished). A verdict made after that keeps the highlight in, so judging the
+    spot-check never changes the draw. A band wholly below the threshold is left out; one
+    straddling it keeps only calls at or above it; one with no candidates has no rows. Candidates
+    are sorted before sampling, so the same seed gives the same draw. Rows are shaped like
+    review() rows, with their current verdict."""
     code = _code(db_t, code_id)
     cfg = get_config().bulk
     run = search_run.current_bulk_run(db_t, code_id)
@@ -345,10 +348,19 @@ def spot_check(db_t: Session, db_c: Session, code_id: int, rng: random.Random) -
                 calls[hid] = (row_id, p)
     latest = latest_by_pair(db_t, [code_id])
     facilitator_at = marks.facilitator_marked_at(db_t)
+    finished = _naive(_baseline_finish(run)) if run is not None and run.finished_at is not None else None
+    judged_before: set[int] = set()
+    for hid, first_at in db_t.execute(
+        select(Coding.highlight_id, func.min(Coding.created_at))
+        .where(Coding.code_id == code_id, Coding.is_ai_generated.is_(False))
+        .group_by(Coding.highlight_id)
+    ):
+        if finished is None or _naive(first_at) < finished:
+            judged_before.add(hid)
     open_calls = {
         hid: p
         for hid, (_, p) in calls.items()
-        if p is not None and hid not in facilitator_at and latest.get((code_id, hid), Latest()).human is None
+        if p is not None and hid not in facilitator_at and hid not in judged_before
     }
     top = max(cfg.spot_check_bands, default=None)
     bands: list[tuple[float, list[int]]] = []

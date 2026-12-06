@@ -14,8 +14,8 @@ interface Props {
   bulkOverview: BulkOverview | null;
   /** The amber flag was clicked: open the code's page with its corrections listed. */
   onOpenCorrections: (codeId: number) => void;
-  /** A verdict was given in the corrections tray. */
-  onJudged: () => void;
+  /** A verdict was given in the corrections tray, for that code. */
+  onJudged: (codeId: number) => void;
 }
 
 const FINISHED_OPEN_KEY = "tagging.finishedOpen";

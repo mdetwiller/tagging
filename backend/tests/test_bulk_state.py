@@ -590,19 +590,57 @@ def test_same_seed_same_draw(client, db, db_c, codes, highlights):  # noqa: F811
 
 def test_judged_and_facilitator_left_out(db, db_c, codes, highlights, facilitator):  # noqa: F811
     a, b = codes["A"], codes["B"]
+    # The run finished 60 minutes ago.
     _bulk_with(db, a, highlights, [0.95, 0.95, 0.95, 0.95, 0.4, 0.4], total=6, answered=6)
-    _human(db, a, highlights[0], True, minutes_ago=10)
-    _human(db, a, highlights[4], False, minutes_ago=10)
+    # Judged before the run first finished: left out.
+    _human(db, a, highlights[0], True, minutes_ago=70)
+    _human(db, a, highlights[4], False, minutes_ago=70)
+    # Judged after it: kept, showing its verdict.
+    _human(db, a, highlights[3], True, minutes_ago=10)
     facilitator([highlights[1][0]])
     # Another code's AI row, and a non-bulk AI row for A, are not spot-check candidates.
     _ai(db, b, highlights[8], 0.95, None)
     _ai(db, a, highlights[9], 0.95, None)
     picked = bulk_state.spot_check(db, db_c, a, random.Random(0))
     assert _band_ids(picked)[0.95] == {highlights[2][0], highlights[3][0]}
+    judged = next(r for r in picked["bands"][0]["rows"] if r["highlight_id"] == highlights[3][0])
+    assert judged["human"] == "applied"
     assert {r["highlight_id"] for r in picked["below_threshold"]} == {highlights[5][0]}
     # With no current bulk run there is nothing to check.
     empty = bulk_state.spot_check(db, db_c, b, random.Random(0))
     assert all(band["rows"] == [] for band in empty["bands"]) and empty["below_threshold"] == []
+
+
+def test_judged_before_first_finish_uses_first_finished_at(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    run_id = _bulk_with(db, a, highlights, [0.95, 0.95], total=2, answered=2)
+    # A gap resume moved finished_at to 60 minutes ago; the run first finished 100 minutes ago.
+    run = db.get(SearchRun, run_id)
+    run.summary = {**run.summary, "first_finished_at": _ago(100).replace(tzinfo=None).isoformat()}
+    db.commit()
+    _human(db, a, highlights[0], True, minutes_ago=80)
+    picked = bulk_state.spot_check(db, db_c, a, random.Random(0))
+    assert _band_ids(picked)[0.95] == {highlights[0][0], highlights[1][0]}
+
+
+def test_draw_stable_after_verdict(client, db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    ps = [0.91 + 0.004 * i for i in range(10)] + [0.1 + 0.03 * i for i in range(10)]
+    run_id = _bulk_with(db, a, highlights, ps, total=20, answered=20)
+
+    def ids(picked: dict) -> list[int]:
+        rows = [r for b in picked["bands"] for r in b["rows"]] + picked["below_threshold"]
+        return [r["highlight_id"] for r in rows]
+
+    first = bulk_state.spot_check(db, db_c, a, random.Random(run_id))
+    shown = first["bands"][0]["rows"][0]["highlight_id"]
+    judgments.judge(db, a, [shown], False, db_c)
+    db.expire_all()
+    again = bulk_state.spot_check(db, db_c, a, random.Random(run_id))
+    assert ids(again) == ids(first)
+    row = next(r for r in again["bands"][0]["rows"] if r["highlight_id"] == shown)
+    assert row["human"] == "not_applied"
+    assert ids(client.get(f"/codes/{a}/bulk/spot_check").json()) == ids(first)
 
 
 def _finished_with_correction(db, code_id: int, highlights, verdict_ago: int = 10) -> None:
