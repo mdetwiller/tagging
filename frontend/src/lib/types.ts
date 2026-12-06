@@ -435,6 +435,22 @@ export interface BulkOverviewEntry {
   complete: boolean;
   /** The current bulk run's totals at the code's threshold; null without a current run. */
   totals: BulkTotals | null;
+  /** Counts toward unlock, from `unlock_status`: either path unlocks. */
+  unlock: { judged_since_refinement: number; needed: number; streak: number; streak_needed: number };
+  /** Agreement over verdicts since the last change to the code; null percent when `n` is 0. */
+  agreement: { n: number; percent_match: number | null };
+  /** Non-facilitator highlights whose final is yes. */
+  tags: number;
+  /** The non-facilitator corpus. */
+  corpus_total: number;
+  /** The code has a current sample. */
+  has_sample: boolean;
+}
+
+/** GET /bulk/corrections: every complete code of the current codebook with corrections, by name,
+ * each with its corrections as review rows, newest verdict first. */
+export interface AllCorrections {
+  codes: { code_id: number; name: string; rows: Row[] }[];
 }
 
 /** GET /bulk/overview: every active code of the current codebook, keyed by code id. */

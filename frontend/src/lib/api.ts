@@ -1,6 +1,7 @@
 import type {
   AcceptProposalRequest,
   Agreement,
+  AllCorrections,
   BulkHighlightsPage,
   BulkOverview,
   BulkState,
@@ -130,6 +131,8 @@ export const api = {
     request<BulkHighlightsPage>(`/codes/${codeId}/bulk/highlights?page=${page}`),
   /** The code's corrections as review rows, newest verdict first. */
   bulkCorrections: (codeId: number) => request<{ rows: Row[] }>(`/codes/${codeId}/bulk/corrections`),
+  /** Corrections of every complete code that has any, grouped by code. */
+  allCorrections: () => request<AllCorrections>("/bulk/corrections"),
   spotCheck: (codeId: number) => request<SpotCheck>(`/codes/${codeId}/bulk/spot_check`),
   /** Leave `spotCheckIds` empty when no spot-check was done. */
   markComplete: (codeId: number, note: string | null, spotCheckIds: number[]) =>

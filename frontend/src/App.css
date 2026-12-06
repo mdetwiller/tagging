@@ -132,76 +132,6 @@ select {
   color: #57606a;
 }
 
-.code-tree,
-.children {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.children {
-  padding-left: 28px;
-}
-
-.parent-line {
-  display: flex;
-  align-items: flex-start;
-  gap: 4px;
-}
-
-.parent-line > .code-row {
-  flex: 1;
-  font-weight: 600;
-}
-
-.toggle {
-  border: none;
-  background: none;
-  width: 20px;
-  padding: 2px 0;
-}
-
-.code-row {
-  padding: 4px 6px;
-  border-radius: 4px;
-  margin: 2px 0;
-}
-
-.code-row.selected {
-  background: #ddf4ff;
-}
-
-.code-row.retired {
-  color: #8c959f;
-}
-
-.code-row.retired .code-name {
-  color: #8c959f;
-  text-decoration: line-through;
-}
-
-.code-line {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.code-name {
-  border: none;
-  background: none;
-  padding: 0;
-  text-align: left;
-  font-weight: inherit;
-  color: #0969da;
-}
-
-.stats {
-  white-space: nowrap;
-  color: #57606a;
-  font-weight: normal;
-  font-variant-numeric: tabular-nums;
-}
-
 .code-actions {
   font-weight: normal;
   font-size: 0.85rem;
@@ -464,25 +394,6 @@ select {
   color: #9a6700;
 }
 
-.family-note-toggle {
-  margin: 0 0 4px 22px;
-}
-
-.family-note-toggle > button {
-  font-size: 0.8em;
-  padding: 1px 6px;
-}
-
-.note-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-left: 5px;
-  border-radius: 50%;
-  background: #9a6700;
-  vertical-align: middle;
-}
-
 .family-note {
   display: flex;
   flex-direction: column;
@@ -518,18 +429,6 @@ select {
 
 .family-note[hidden] {
   display: none;
-}
-
-.proposal-marker {
-  margin-left: 6px;
-  margin-right: auto;
-  padding: 0 6px;
-  border-radius: 8px;
-  font-size: 0.75rem;
-  font-weight: normal;
-  background: #fff8c5;
-  color: #9a6700;
-  align-self: center;
 }
 
 .drift-spend {
@@ -791,12 +690,6 @@ button.link:disabled {
   font-weight: 600;
 }
 
-.hide-complete {
-  display: block;
-  margin: 4px 0;
-  font-size: 0.85rem;
-}
-
 .bulk-view {
   margin: 12px 0;
   padding: 8px 12px;
@@ -998,4 +891,160 @@ button.link:disabled {
 .cp-out_of_date {
   background: #faf0cf;
   color: #8a6a00;
+}
+
+/* Code list: progress, groups, fixed columns (layout from plan/ux-redesign/prototype.html) */
+.cl-caption {
+  font-size: 12px;
+}
+
+.cl-bar {
+  height: 6px;
+  margin: 6px 0 3px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: #e4e4e0;
+}
+
+.cl-bar > div {
+  height: 100%;
+  background: #7fa889;
+}
+
+.cl-group {
+  display: block;
+  margin: 16px 8px 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 11px;
+  color: #999;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+button.cl-group {
+  cursor: pointer;
+}
+
+.cl-row {
+  border-radius: 5px;
+}
+
+.cl-row.selected {
+  background: #fff;
+  box-shadow: 0 0 0 1px #ccc;
+}
+
+.cl-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.cl-row:not(.selected) .cl-line:hover {
+  background: #eeeeea;
+  border-radius: 5px;
+}
+
+.cl-status {
+  display: inline-flex;
+  flex: none;
+  width: 9px;
+}
+
+.cl-name {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #333;
+  text-align: left;
+  font: inherit;
+}
+
+.cl-row.selected .cl-name {
+  font-weight: 600;
+}
+
+.cl-name.child {
+  padding-left: 14px;
+}
+
+.cl-row.retired .cl-name {
+  color: #8c959f;
+  text-decoration: line-through;
+}
+
+.cl-flag {
+  flex: none;
+  width: 12px;
+  text-align: center;
+}
+
+.cl-flag-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: #d08a00;
+  font-size: 12px;
+}
+
+.cl-count {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  width: 44px;
+}
+
+.cl-pct {
+  flex: none;
+  width: 34px;
+  text-align: right;
+  font-size: 11px;
+  color: #999;
+  font-variant-numeric: tabular-nums;
+}
+
+.cl-row .code-actions,
+.cl-row .code-editor {
+  padding: 0 8px 6px 25px;
+}
+
+.corrections-tray {
+  margin: 10px 8px 0;
+}
+
+.tray-toggle {
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 12px;
+  color: #999;
+}
+
+.tray-panel {
+  margin-top: 6px;
+}
+
+.tray-code h4 {
+  margin: 10px 0 4px;
+  font-size: 12px;
+}
+
+.tray-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0;
+  border-top: 1px solid #eee;
+  font-size: 13px;
+}
+
+.eyebrow {
+  font-size: 11px;
+  color: #777;
 }

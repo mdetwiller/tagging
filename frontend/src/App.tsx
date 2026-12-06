@@ -34,11 +34,6 @@ export default function App() {
   const [correctionsOpen, setCorrectionsOpen] = useState<{ codeId: number; seq: number } | null>(null);
   const [judgmentsChanged, setJudgmentsChanged] = useState(0);
   const onJudgmentsChanged = useCallback(() => setJudgmentsChanged((n) => n + 1), []);
-  const [noteFlags, setNoteFlags] = useState<Record<number, boolean>>({});
-  const onNoteSaved = useCallback(
-    (codeId: number, text: string) => setNoteFlags((prev) => ({ ...prev, [codeId]: text.trim() !== "" })),
-    []
-  );
 
   // Drift proposals by code id, newest first. Only codes whose proposals have been fetched have
   // an entry; each fetch is numbered so an older response can't overwrite a newer one.
@@ -165,8 +160,7 @@ export default function App() {
     refreshSpend();
   }, [refreshSpend]);
 
-  // Every code's proposals once per set of codes (like the code list's agreement), so the
-  // "proposal" markers show without opening each code; later fetches are per code.
+  // Every code's proposals once per set of codes; later fetches are per code.
   const codeIdsKey = useMemo(
     () => (codebook ? codebook.codes.flatMap((c) => [c, ...c.children]).map((c) => c.id).join(",") : ""),
     [codebook]
@@ -188,16 +182,6 @@ export default function App() {
     await refreshAll();
     await Promise.all(Object.keys(proposals).map((id) => refreshProposals(Number(id))));
   }, [refreshAll, refreshProposals, proposals]);
-
-  const proposalCodeIds = useMemo(
-    () =>
-      new Set(
-        Object.entries(proposals)
-          .filter(([, list]) => list.some((p) => p.status === "suggested"))
-          .map(([id]) => Number(id))
-      ),
-    [proposals]
-  );
 
   const startSample = useCallback(() => startRun(), [startRun]);
   const rescoreSample = useCallback((codeId: number) => startRun(codeId, true), [startRun]);
@@ -273,17 +257,12 @@ export default function App() {
         {codebook && (
           <CodeList
             codebook={codebook}
-            run={run}
-            overview={overview}
             selectedCodeId={selectedCodeId}
             onSelect={selectCode}
             onEdited={refreshAll}
-            agreementKey={runsFinished + judgmentsChanged}
-            noteFlags={noteFlags}
-            onNoteSaved={onNoteSaved}
-            proposalCodeIds={proposalCodeIds}
             bulkOverview={bulkOverview}
             onOpenCorrections={openCorrections}
+            onJudged={onJudgmentsChanged}
           />
         )}
       </aside>
@@ -302,7 +281,6 @@ export default function App() {
             onResumeBulk={resumeBulk}
             onChanged={onJudgmentsChanged}
             onSessionEnd={onSessionEnd}
-            onNoteSaved={onNoteSaved}
             proposals={proposals[selected.id]}
             drift={driftStates[selected.id]}
             onProposalUpdated={onProposalUpdated}

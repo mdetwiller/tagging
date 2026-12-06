@@ -32,7 +32,6 @@ interface Props {
   onChanged: () => void;
   /** Ends a review session: "Done reviewing", or leaving the code after enough new judgments. */
   onSessionEnd: (codeId: number, judgments: number) => void;
-  onNoteSaved: (codeId: number, text: string) => void;
   /** This code's proposals, newest first; undefined until loaded. */
   proposals: Proposal[] | undefined;
   /** The drift check from this code's latest session end, if any. */
@@ -91,7 +90,6 @@ export default function ReviewPane({
   onResumeBulk,
   onChanged,
   onSessionEnd,
-  onNoteSaved,
   proposals,
   drift,
   onProposalUpdated,
@@ -471,11 +469,7 @@ export default function ReviewPane({
         >
           <summary>Family notes: {family.name}</summary>
           {noteMounted && (
-            <FamilyNote
-              codeId={family.id}
-              open={noteOpen}
-              onSaved={(note) => onNoteSaved(note.code_id, note.text)}
-            />
+            <FamilyNote codeId={family.id} open={noteOpen} />
           )}
         </details>
       )}
