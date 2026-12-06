@@ -43,14 +43,25 @@ function yesNo(yes: boolean): string {
 }
 
 function unlockTip(unlock: BulkUnlock, threshold: number): string {
-  const lines = [
-    unlock.unlocked ? "Bulk tagging is unlocked. It unlocks with either:" : "Bulk tagging unlocks with either:",
-    `• ${unlock.needed} verdicts since the last version: ${unlock.judged_since_refinement} so far`,
-    `• ${unlock.streak_needed} in a row agreeing with Jev: ${unlock.streak} so far`,
-    unlock.streak > unlock.judged_since_refinement
-      ? "Counting: the in-a-row path, which is further along."
-      : "Counting: verdicts since the last version.",
-  ];
+  const head = unlock.unlocked ? "Bulk tagging is unlocked. It unlocks with either:" : "Bulk tagging unlocks with either:";
+  const streakLine = `• ${unlock.streak_needed} in a row agreeing with Jev: ${unlock.streak} so far`;
+  // Verdicts since a version count only once the definition has been changed (a refinement).
+  const lines =
+    unlock.refined_at === null
+      ? [
+          head,
+          streakLine,
+          `• ${unlock.needed} verdicts after a change to the definition (none yet)`,
+          "Counting: in a row, until the definition is changed.",
+        ]
+      : [
+          head,
+          `• ${unlock.needed} verdicts since the last version: ${unlock.judged_since_refinement} so far`,
+          streakLine,
+          unlock.streak > unlock.judged_since_refinement
+            ? "Counting: the in-a-row path, which is further along."
+            : "Counting: verdicts since the last version.",
+        ];
   const b = unlock.streak_breaker;
   if (b) {
     lines.push(
@@ -190,13 +201,19 @@ export default function CodeHeader({
 
   const startBulk = () =>
     act(async () => {
-      await onStartBulk(code.id);
-      await onBulkChanged();
+      try {
+        await onStartBulk(code.id);
+      } finally {
+        await onBulkChanged();
+      }
     });
   const resume = () =>
     act(async () => {
-      if (bulkRun) await onResumeBulk(bulkRun.id);
-      await onBulkChanged();
+      try {
+        if (bulkRun) await onResumeBulk(bulkRun.id);
+      } finally {
+        await onBulkChanged();
+      }
     });
   const cancel = () =>
     act(async () => {
@@ -221,12 +238,7 @@ export default function CodeHeader({
       className="btn-primary"
       onClick={startBulk}
       disabled={busy || anyRunning}
-      title={
-        blockedTitle ??
-        (unlock.agreement_warning
-          ? "Your verdicts and Jev’s often disagree on this code. Check it before tagging everything."
-          : undefined)
-      }
+      title={blockedTitle}
     >
       Tag all highlights
     </button>
@@ -252,6 +264,16 @@ export default function CodeHeader({
           {driftButton(primary === null)}
         </div>
         <div className="muted ch-session">{sessionCount} judged this session</div>
+        {primary === tagAllButton && unlock.agreement.n > 0 && (
+          <div className="muted ch-session">
+            {unlock.agreement.both_yes + unlock.agreement.both_no} of {unlock.agreement.n} match
+          </div>
+        )}
+        {primary === tagAllButton && unlock.agreement_warning && (
+          <p className="warn ch-agreement-warning">
+            Your verdicts and Jev’s often disagree on this code. Check it before tagging everything.
+          </p>
+        )}
       </div>
     );
   } else {

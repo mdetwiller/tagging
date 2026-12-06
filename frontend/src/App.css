@@ -1067,6 +1067,13 @@ button.cl-group {
   font-size: 0.86rem;
 }
 
+.ch-agreement-warning {
+  max-width: 260px;
+  margin: 5px 0 0;
+  font-size: 0.86rem;
+  white-space: normal;
+}
+
 .btn-primary {
   background: #2f5d8a;
   color: #fff;
