@@ -384,3 +384,19 @@ def bulk_corrections(db_t: Session, db_c: Session, code_id: int) -> dict:
     latest = latest_by_pair(db_t, [code_id])
     row = row_builder(db_t, db_c, code, latest, ids, {}, marks.facilitator_marked_at(db_t))
     return {"rows": [row(h) for h in ids]}
+
+
+def all_corrections(db_t: Session, db_c: Session) -> list[dict]:
+    """[{code_id, name, rows}] for every active, complete code of the current codebook with at
+    least one correction (dismissal respected, the overview's count), ordered by code name; rows
+    are bulk_corrections()'s for that code."""
+    complete = completion.complete_code_ids(db_t)
+    codes = [c for c in embeddings.current_active_codes(db_t) if c.id in complete]
+    verdicts = _verdicts(db_t, [c.id for c in codes])
+    facilitator = marks.facilitator_ids(db_t)
+    out = []
+    for code in sorted(codes, key=lambda c: (c.name, c.id)):
+        run = search_run.current_bulk_run(db_t, code.id)
+        if _corrections(code, run, _completion_times(db_t, code.id), verdicts, facilitator):
+            out.append({"code_id": code.id, "name": code.name, **bulk_corrections(db_t, db_c, code.id)})
+    return out

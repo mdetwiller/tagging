@@ -60,6 +60,11 @@ def overview(db: Session = Depends(get_tagging_db), db_c: Session = Depends(get_
     return bulk_state.overview(db, db_c)
 
 
+@router.get("/bulk/corrections")
+def all_corrections(db: Session = Depends(get_tagging_db), db_c: Session = Depends(get_cortico_db)) -> dict:
+    return {"codes": bulk_state.all_corrections(db, db_c)}
+
+
 @router.get("/codes/{code_id}/bulk/spot_check")
 def spot_check(
     code_id: int,

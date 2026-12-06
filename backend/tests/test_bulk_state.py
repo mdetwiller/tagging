@@ -603,3 +603,49 @@ def test_judged_and_facilitator_left_out(db, db_c, codes, highlights, facilitato
     # With no current bulk run there is nothing to check.
     empty = bulk_state.spot_check(db, db_c, b, random.Random(0))
     assert all(band["rows"] == [] for band in empty["bands"]) and empty["below_threshold"] == []
+
+
+def _finished_with_correction(db, code_id: int, highlights, verdict_ago: int = 10) -> None:
+    """A done bulk run calling two highlights yes, marked complete, then one overturned."""
+    _bulk_with(db, code_id, highlights, [0.9, 0.9])
+    db.add(CodeCompletion(code_id=code_id, action="completed", created_by=101, created_at=_ago(30)))
+    db.commit()
+    _human(db, code_id, highlights[0], False, minutes_ago=verdict_ago)
+
+
+def _all_corrections(db, db_c) -> list[dict]:
+    db.expire_all()
+    return bulk_state.all_corrections(db, db_c)
+
+
+def test_all_corrections_lists_complete_codes_only(client, db, db_c, codes, highlights):  # noqa: F811
+    a, b, c = codes["A"], codes["B"], codes["C"]
+    # C is complete with a correction, A too; B has a correction but is not complete.
+    _finished_with_correction(db, c, highlights)
+    _finished_with_correction(db, a, highlights)
+    _bulk_with(db, b, highlights, [0.9])
+    _human(db, b, highlights[0], False, minutes_ago=10)
+    db.expire_all()
+    assert len(bulk_state.corrections(db, b)) == 1
+    entries = _all_corrections(db, db_c)
+    assert [(e["code_id"], e["name"]) for e in entries] == [(a, "A"), (c, "C")]
+    assert entries[0]["rows"] == bulk_state.bulk_corrections(db, db_c, a)["rows"]
+    assert [r["highlight_id"] for r in entries[0]["rows"]] == [highlights[0][0]]
+    assert client.get("/bulk/corrections").json() == {"codes": entries}
+    # A complete code with no corrections is left out; so is a reopened one.
+    completion.reopen(db, c)
+    assert [e["code_id"] for e in _all_corrections(db, db_c)] == [a]
+
+
+def test_all_corrections_respects_dismissal(client, db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    _finished_with_correction(db, a, highlights)
+    assert [e["code_id"] for e in _all_corrections(db, db_c)] == [a]
+    assert client.post(f"/codes/{a}/flag/dismiss").status_code == 200
+    assert _all_corrections(db, db_c) == []
+    assert client.get("/bulk/corrections").json() == {"codes": []}
+    # A verdict after the dismissal is a correction again, and matches the overview's count.
+    judgments.judge(db, a, [highlights[1][0]], applied=False)
+    entries = _all_corrections(db, db_c)
+    assert [r["highlight_id"] for r in entries[0]["rows"]] == [highlights[1][0]]
+    assert bulk_state.overview(db, db_c)[str(a)]["corrections"] == len(entries[0]["rows"])
