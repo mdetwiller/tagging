@@ -69,11 +69,13 @@ export interface EmbedResult {
   tokens_used: number;
 }
 
-export type RunState = "running" | "done" | "failed";
+/** "cancelled" is set only on a bulk run, after POST /runs/{id}/cancel stops it between batches. */
+export type RunState = "running" | "done" | "failed" | "cancelled";
 
 /** "sample": random highlights judged against every active code. "find_more": one code's
- * similarity search. Runs from before the sample run existed have no kind. */
-export type RunKind = "sample" | "find_more";
+ * similarity search. "bulk": one code asked about every highlight with no verdict. Runs from
+ * before the sample run existed have no kind. */
+export type RunKind = "sample" | "find_more" | "bulk";
 
 /** A sample run sets `few`; a find-more run sets `hard_to_find`. Both mean positives below
  * `hard_to_find_below`. A sample run's `tries` counts highlights Jev answered for the code. */
@@ -87,9 +89,15 @@ export interface RunCodeProgress {
 /** A failed run may carry only `kind` and `error`; a run that has not reported yet may be null. */
 export interface RunSummary {
   kind?: RunKind;
-  /** Set on a sample rerun: the one code it judged, and the sample run whose highlights it reused. */
+  /** Set on a sample rerun and a bulk run: the one code it judged. */
   code_id?: number;
+  /** Set on a sample rerun: the sample run whose highlights it reused. */
   rescore_of?: number;
+  /** Set on a bulk run: highlights answered plus those left (recomputed on resume), those
+   * answered, and those at or above the threshold. */
+  total?: number;
+  answered?: number;
+  positives?: number;
   codes?: Record<string, RunCodeProgress>;
   missing_answers?: number;
   /** Requests that still failed after the client's retries; the run skipped those highlights. */
@@ -164,7 +172,7 @@ export interface Row {
   other_codes: OtherCodeFinal[];
 }
 
-export type RowSource = "sample" | "search" | "random";
+export type RowSource = "sample" | "search" | "random" | "bulk";
 
 export interface ReviewData {
   code: { id: number; name: string; definition: string; threshold: number; status: CodeStatus };
@@ -248,7 +256,14 @@ export interface ProposalAIMetadata {
 
 /** POST /codes/{id}/drift, GET /codes/{id}/proposals (newest first), GET /proposals/{id}, and
  * the accept, dismiss and rollback routes. */
+/** Set only on POST /proposals/{id}/accept: the sample rerun started for a name, definition
+ * or rules change (null for other parts). */
+export type Resample =
+  | { started: true; run_id: number; highlights: number }
+  | { started: false; reason: string };
+
 export interface Proposal {
+  resample?: Resample | null;
   id: number;
   code_id: number;
   status: ProposalStatus;
@@ -348,4 +363,114 @@ export interface NewCode {
   name: string;
   definition: string;
   parent_code_id: number | null;
+}
+
+/** GET /codes/{id}/bulk `unlock`: either path unlocks. `refined_at` is the latest refinement,
+ * null when the code has had none (then `judged_since_refinement` is 0). Agreement is over the post-refinement judgments (the streak window
+ * with no refinement); `agreement_warning` only warns. */
+export interface BulkUnlock {
+  unlocked: boolean;
+  path: "refinement" | "clean_streak" | null;
+  judged_since_refinement: number;
+  needed: number;
+  streak: number;
+  streak_needed: number;
+  refined_at: string | null;
+  agreement: Agreement;
+  agreement_warning: boolean;
+}
+
+/** "running": the newest bulk run is running, even if it went stale. "done": the current bulk run
+ * finished, with or without unanswered highlights. "interrupted": it was cancelled or failed.
+ * "stale": the newest bulk run started before the code's last name, definition or rules change. */
+export type BulkStateName = "locked" | "ready" | "running" | "done" | "interrupted" | "stale";
+
+/** Jev's answers in the run at the code's current threshold, leaving out facilitator turns. */
+export interface BulkTotals {
+  above: number;
+  below: number;
+  unanswered: number;
+}
+
+/** Each non-facilitator highlight in one bucket: a verdict, else Jev's newest call, else unanswered. */
+export interface ReviewCounts {
+  human_applied: number;
+  human_not_applied: number;
+  ai_applied: number;
+  ai_not_applied: number;
+  unanswered: number;
+  corrections_since_bulk: number;
+}
+
+/** Verdicts that overturned Jev's call since the bulk run finished, the code was marked
+ * complete, or the flag was dismissed; empty without a done current run. */
+export interface BulkCorrections {
+  count: number;
+  highlight_ids: number[];
+  warn: boolean;
+}
+
+/** GET /codes/{id}/bulk. `run` and `totals` are the current run's, or while stale the newest
+ * run's (so the old totals can show as out of date); null with no bulk run. */
+export interface BulkState {
+  state: BulkStateName;
+  unlock: BulkUnlock;
+  run: RunStatus | null;
+  totals: BulkTotals | null;
+  review_counts: ReviewCounts;
+  corrections: BulkCorrections;
+  complete: boolean;
+}
+
+export interface BulkOverviewEntry {
+  state: BulkStateName;
+  /** Computed only while locked, ready or stale; false otherwise. */
+  unlocked: boolean;
+  corrections: number;
+  warn: boolean;
+  complete: boolean;
+  /** The current bulk run's totals at the code's threshold; null without a current run. */
+  totals: BulkTotals | null;
+}
+
+/** GET /bulk/overview: every active code of the current codebook, keyed by code id. */
+export type BulkOverview = Record<string, BulkOverviewEntry>;
+
+/** GET /codes/{id}/bulk/highlights?page=: the current bulk run's above-threshold highlights
+ * with no verdict, by descending probability. Rows carry `source: "bulk"`. */
+export interface BulkHighlightsPage {
+  total: number;
+  page: number;
+  page_size: number;
+  rows: Row[];
+}
+
+/** GET /codes/{id}/bulk/spot_check: random unjudged highlights from the current bulk run, at or
+ * above the threshold and just below it. Rows carry `source: "bulk"`. */
+export interface SpotCheck {
+  above: Row[];
+  below: Row[];
+}
+
+/** Recorded on completion: `unanswered` is the bulk run's gaps; the other fields are there only
+ * when a spot-check was done, where `agreed` compares each verdict with the bulk run's own call at
+ * the current threshold. */
+export interface SpotCheckResult {
+  shown?: number;
+  judged?: number;
+  agreed?: number;
+  unanswered: number;
+}
+
+export type CompletionAction = "completed" | "reopened" | "flag_dismissed";
+
+/** POST /codes/{id}/complete, /reopen and /flag/dismiss: the row written. */
+export interface CodeCompletion {
+  id: number;
+  code_id: number;
+  action: CompletionAction;
+  note: string | null;
+  spot_check: SpotCheckResult | null;
+  bulk_run_id: number | null;
+  created_at: string | null;
 }

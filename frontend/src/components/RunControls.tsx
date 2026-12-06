@@ -8,18 +8,24 @@ interface Props {
   sampleSize: number | null;
   /** A polling error from the run tracker. */
   pollError: string | null;
+  /** Code id -> name, for naming a bulk run's code. */
+  codeNames: Record<number, string>;
   onStartSample: () => Promise<void>;
 }
 
-function describe(run: RunStatus): string {
+function describe(run: RunStatus, codeNames: Record<number, string>): string {
   const kind = run.summary?.kind;
+  if (kind === "bulk") {
+    const id = run.summary?.code_id;
+    return `Bulk tagging ${(id !== undefined && codeNames[id]) || `code ${id}`}`;
+  }
   if (kind === "sample" && run.summary?.rescore_of != null) return `sample rerun, code ${run.summary.code_id}`;
   if (kind === "sample") return "sample";
   if (kind === "find_more" || run.scope_code_id !== null) return `find more, code ${run.scope_code_id}`;
   return "all codes";
 }
 
-export default function RunControls({ run, sampleSize, pollError, onStartSample }: Props) {
+export default function RunControls({ run, sampleSize, pollError, codeNames, onStartSample }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const running = run?.status === "running";
@@ -54,7 +60,7 @@ export default function RunControls({ run, sampleSize, pollError, onStartSample 
       {run && (
         <div className="run-status">
           <p>
-            Run {run.id} ({describe(run)}): <strong className={`run-${run.status}`}>{run.status}</strong>
+            Run {run.id} ({describe(run, codeNames)}): <strong className={`run-${run.status}`}>{run.status}</strong>
           </p>
           <p className="muted">
             {run.requests.toLocaleString()} requests, {run.tokens_used.toLocaleString()} tokens

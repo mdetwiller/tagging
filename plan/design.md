@@ -63,6 +63,7 @@ each code's tagging prompt improves from those judgments.
   samples; their per-code picks count as find-more rows. Only one run runs at a time.
 - A code's current sample is the newest sample run that is not running and has at least one answered highlight for that code; the review and the code list both use it, and a running sample shows only in the run status.
 - **Sample rerun** (the review's "Rerun sample for this code", `POST /runs` with `code_id` and `rescore_sample: true`, added 2026-11-30): after a code's definition changes, asks Jev about that code only, under its current definition, rules and examples, on the highlights its current sample answered (less facilitator turns). It is stored as a sample run listing only that code, so it becomes that code's current sample while every other code keeps its own. The researcher's verdicts are untouched; only the AI calls are new, so every sample row and the agreement read the new calls.
+- **Automatic rerun after an accepted change** (added 2026-12-02): accepting a proposal that changes the code's name, definition or rules starts that rerun by itself, with no confirm, skipping highlights the researcher has judged (an accepted Jev test already re-asked those). Judged highlights stay in the sample's rows. A threshold-only accept starts nothing, because the stored answers still apply. If another Jev job is running, the accept is saved and the notice says the rerun did not start.
 - Candidates are ranked by embedding similarity (`text-embedding-3-small`) between each
   highlight and the code's name, definition and exemplars. Embedding the highlights is a
   one-time paid OpenAI job behind a cost warning (about 1M tokens, about $0.02).
@@ -208,6 +209,16 @@ sentence). The terms below are defined in `GLOSSARY.md`.
 - **The merge pass and `drift.merge_rules` are retired.** Old proposals keep `ai_metadata.merge`.
 - **Open idea, not in scope:** the model asks the researcher one question about the
   disagreements before drafting.
+- **Open idea, not in scope** (requested 2026-12-05): after a code has been revised five times,
+  offer an option for the AI to suggest splitting the code or merging it with another, for when
+  its meaning keeps swinging between wider and narrower. The app has no split or merge today
+  (it is done by hand with "+ child", edits and retire), and verdicts belong to one code, so
+  new codes would start with no verdicts and a locked bulk unlock. Two shapes were sketched,
+  neither chosen: advice only (a panel with each new code's name, definition and fitting
+  highlights; the researcher makes the change by hand), or one click (create the new codes,
+  retire the old, and sort existing verdicts into them, each moved verdict being the AI's guess
+  to review). As of 2026-12-05 Shared cultural life is the nearest code, with 6 name or
+  definition edits and 4 accepted proposals.
 
 Prototype check (2026-11-29, `plan/prototypes/drift-prompt/`): the old and new prompts on
 `gpt-6.2-sol` (low effort), on Human relationships, Education, Information media and
@@ -218,6 +229,142 @@ for Information media, with about 120 output tokens per call instead of about 47
 watch: the Human relationships draft was labelled narrow but also adds cases, and the
 threshold-only change (0.5 to 0.47) was fitted to a single disagreement.
 
+## Bulk tagging (settled with the user on 2026-12-01, built 2026-12-01)
+
+Once the researcher trusts a code, a bulk run asks Jev about that one code for every highlight
+in the corpus. The terms below (refinement, clean streak, bulk run, correction, complete) are
+defined in `GLOSSARY.md`.
+
+### Unlock
+
+- **Two paths, either one unlocks:**
+  - **After a refinement:** 5 distinct highlights judged for the code (✓, ✗ or ☆) after the
+    latest refinement, whatever they say (`bulk.judgments_after_refinement: 5`).
+  - **Clean streak:** the 5 most recent judged highlights for the code all match Jev's call at
+    the code's threshold (✓ where Jev said yes, ✗ where it said no), with no refinement needed
+    (`bulk.clean_streak: 5`). A disagreement among them restarts the count. Only judgments after
+    the latest name, definition or rules change count (since import if there has been none).
+- **Refinement** means accepting, dismissing or rolling back a drift proposal, or the researcher
+  editing the code's name, definition or rules. A drift `no_change` answer is not a refinement,
+  because the AI made that call. (Rules change only through proposals today.)
+- A ☆ counts as a ✓ judgment. Facilitator turns never count.
+- Agreement on the post-refinement judgments is shown beside the unlock button, with a warning
+  below a config value. It never blocks the unlock.
+- Which judgments came after a change is worked out by comparing `coding.created_at` with the
+  newest `code_revision` (name or definition), `code_rules` row, or proposal decision; judgments
+  carry no definition version.
+
+### The bulk run
+
+- A new run kind, `summary.kind = "bulk"`, with the code in `summary.code_id`. It never becomes
+  the code's current sample, so the review doesn't list every highlight it answered.
+- **One code per request** (the sample rerun's `only_code_ids` path, about 1,400 input tokens
+  each). Measured one-code cost extrapolates to about 4,800 requests and about 6.8M input tokens
+  for the whole corpus; no full run has been timed.
+- **It skips** facilitator turns and highlights that already have a human verdict for the code,
+  because the verdict wins anyway and those highlights are in Jev's examples.
+- It writes ordinary AI `coding` rows (`suggested`, `ai_probability`, `run_id`, `ai_metadata`).
+  There is no auto-applied status: a call at or above the threshold already counts as a final yes
+  through the existing `final` rule, and the newest row wins.
+- One Jev job at a time (`_start_lock`, `check_no_jev_job`). **No cost confirm**, matching the
+  existing choice of no Jev cost warning.
+- **Cancel and Resume.** Rows are committed per highlight. Resume asks only about highlights the
+  run has not answered, using the current instructions (each row keeps its own
+  `question_instructions_hash`). Resume is refused if the code's name, definition or rules
+  changed since the run started; a new bulk run is needed once it unlocks again.
+- **Interrupted runs** keep their rows (their calls count like any other) and the code shows
+  "Bulk tagging interrupted: 2,130/4,700 highlights reviewed" until it is resumed or rerun.
+- **Out of date:** a later name, definition or rules change marks the bulk results stale and
+  locks the unlock again until either path is met after that change. A threshold-only change
+  doesn't, because the stored probabilities still apply.
+
+### Review and code list
+
+- **Review header:** unlock progress while locked ("Bulk tagging: 3 of 5 judged since your last
+  refinement"), then "Tag all highlights" with the agreement and its warning, then a progress
+  bar with Cancel and Resume while running.
+- **Code list badge:** locked, ready, running, done, interrupted or out of date.
+- **Bulk view** in the review: totals (above threshold, below, unanswered) and the
+  review counts line (below). An **optional spot-check**, started by the researcher, shows 10
+  random highlights above the threshold and 10 within 0.15 below it (both in config). Spot-check
+  ✓ and ✗ are ordinary verdicts: they override Jev, count toward agreement, and a ✗ can lead to
+  a drift proposal at session end as usual.
+- **Find more is disabled** while a code's bulk results are current ("every highlight already
+  has a Jev call"), and comes back when they go stale. "Rerun sample for this code" stays.
+
+### Complete
+
+- Stored in a new append-only table, `code_completion` (`code_id`, `action` = `completed` |
+  `reopened` | `flag_dismissed`, `note`, `spot_check` summary, `bulk_run_id`, `created_at`); the
+  newest row wins. `code.status` stays `ACTIVE`, because `RETIRED` already means "left out of
+  everything". No new column on an existing table.
+- **Mark complete** needs a finished, current bulk run. The spot-check is optional; when one was
+  done, its result is recorded (for example "18 of 20 agreed").
+- **A complete code** sorts to the bottom of the code list with a "Complete" badge (a toggle
+  hides complete codes), and is left out of all-codes sample runs and find-more requests, so it
+  no longer costs tokens. Its chips still show on other codes' review rows.
+- **Reopening** is automatic on a name, definition or rules change, and manual with a Reopen
+  button. Each writes a `reopened` row.
+
+### Corrections flag
+
+- A **correction** is a human verdict that overturns Jev's latest call for a code that has bulk
+  results, in either direction and from any view: the chip × on another code's review row
+  (`not_applied` where Jev said yes), "Apply another code" where Jev said no, or a verdict in the
+  code's own review.
+- The code shows "⚑ N corrections since bulk run" in the code list and its review header,
+  counted since the latest of: the bulk run finishing, the code being marked complete, or the
+  flag being dismissed. It turns to a warning colour at `bulk.correction_warn_at: 3`. Clicking
+  it opens the code's review filtered to the corrected highlights.
+- The flag only informs: it doesn't reopen a complete code or start a drift draft. Pressing
+  "Done reviewing" in that code's review sends the corrections to drift as disagreements as
+  usual.
+- **Dismiss** writes a `flag_dismissed` row to `code_completion`.
+
+### Export
+
+- `final_source: "human" | "ai"` on the row that decides each final value.
+- Per code in `x_tagging.codes[]`:
+  - `bulk`: `{run_id, started_at, finished_at, status, stale, answered, failed}`.
+  - `completed`: `{at, note, spot_check}`, with no per-highlight change, since the approval is
+    for the code.
+  - `review_counts` over non-facilitator highlights: `human_applied`, `human_not_applied`,
+    `ai_applied` (final yes from Jev with no verdict), `ai_not_applied`, `unanswered`,
+    `corrections_since_bulk`. The Bulk view shows the same counts.
+
+### Deviations from this section
+
+Decisions taken during the build:
+
+- A researcher's own rules edit counts as a refinement.
+- A done bulk run with failed or missing answers is done, not interrupted: it shows "{n}
+  unanswered" in the Bulk view and the review header, can still be resumed, and can be marked
+  complete. Interrupted means cancelled or failed only. (This reverses an earlier build decision.)
+- Marking complete records the run's gaps in the completion's `spot_check` JSON:
+  `{shown, judged, agreed, unanswered}`, or `{unanswered}` without a spot-check. The export's
+  `completed.spot_check` carries it.
+- Find more is refused only while the current bulk run is done with no gaps; with gaps it is
+  allowed, and the "every highlight already has a Jev call" title shows only then.
+- The export's `bulk.failed` is the current gaps (`total - answered`).
+- The unlock's after-a-refinement path counts judgments after the newer of the last refinement
+  and the last change, so a version restore that changes only rules (a change, not a
+  refinement) locks the code again.
+- A name, definition or rules change cancels the code's running bulk run. The state is
+  "running" whenever the newest bulk run is running, even if it went stale, so it can still be
+  cancelled.
+- The corrections baseline uses the run's first finish (`summary.first_finished_at`), so
+  resuming a done run with gaps doesn't drop corrections made in between.
+- The code list badge for out-of-date results reads "out of date · ready" when the code is
+  unlocked again, matching the review header's button.
+- The locked header shows whichever unlock path is closer (the refinement path on a tie, and
+  only once there has been a refinement).
+- Resume reuses the same run row and recounts positives at the current threshold.
+- Clicking the corrections flag opens a Corrections list in the Bulk view
+  (`GET /codes/{id}/bulk/corrections`), not a filter of the review.
+- `unlock` returns `refined_at`.
+- A sample run is refused when every active code is complete.
+- While out of date, the state still returns the old run and its totals.
+
 ## Milestones
 
 1. Repo and backend, import, embedding, search runs, review screen and bulk actions,
@@ -225,6 +372,8 @@ threshold-only change (0.5 to 0.47) was fitted to a single disagreement.
 2. Automatic drift proposals after each session (OpenAI, no warning, daily token cap in
    config), accept/edit/dismiss, re-score with Jev and show agreement before and after,
    roll back.
+3. Bulk tagging (built 2026-12-01, merged to main 2026-12-05): unlock, bulk run with cancel and resume, Bulk view and
+   spot-check, complete, corrections flag, export additions.
 
 ## Keys
 

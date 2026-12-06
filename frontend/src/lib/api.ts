@@ -1,6 +1,10 @@
 import type {
   AcceptProposalRequest,
   Agreement,
+  BulkHighlightsPage,
+  BulkOverview,
+  BulkState,
+  CodeCompletion,
   CodeEdit,
   CodeOut,
   CodeRevision,
@@ -19,10 +23,12 @@ import type {
   Proposal,
   ProposalOutliers,
   ReviewData,
+  Row,
   RunOverview,
   RunStarted,
   RunStatus,
   ScoreStarted,
+  SpotCheck,
   VersionChange,
 } from "./types";
 
@@ -109,6 +115,30 @@ export const api = {
   latestRun: () => request<RunStatus>("/runs/latest"),
   runsOverview: () => request<RunOverview>("/runs/overview"),
   getRun: (id: number) => request<RunStatus>(`/runs/${id}`),
+  /** Asks Jev about the code for every highlight with no verdict; 409 unless unlocked, or when
+   * the code already has a current bulk run. */
+  startBulk: (codeId: number) =>
+    request<RunStarted>("/runs", { method: "POST", body: JSON.stringify({ code_id: codeId, bulk: true }) }),
+  /** Stops a running bulk run after its current batch; it may still end "done". */
+  cancelRun: (runId: number) => request<RunStarted>(`/runs/${runId}/cancel`, { method: "POST" }),
+  /** Restarts an interrupted bulk run, asking only what it has not answered. */
+  resumeRun: (runId: number) => request<RunStarted>(`/runs/${runId}/resume`, { method: "POST" }),
+
+  bulkState: (codeId: number) => request<BulkState>(`/codes/${codeId}/bulk`),
+  bulkOverview: () => request<BulkOverview>("/bulk/overview"),
+  bulkHighlights: (codeId: number, page: number) =>
+    request<BulkHighlightsPage>(`/codes/${codeId}/bulk/highlights?page=${page}`),
+  /** The code's corrections as review rows, newest verdict first. */
+  bulkCorrections: (codeId: number) => request<{ rows: Row[] }>(`/codes/${codeId}/bulk/corrections`),
+  spotCheck: (codeId: number) => request<SpotCheck>(`/codes/${codeId}/bulk/spot_check`),
+  /** Leave `spotCheckIds` empty when no spot-check was done. */
+  markComplete: (codeId: number, note: string | null, spotCheckIds: number[]) =>
+    request<CodeCompletion>(`/codes/${codeId}/complete`, {
+      method: "POST",
+      body: JSON.stringify({ note, spot_check_ids: spotCheckIds }),
+    }),
+  reopenCode: (codeId: number) => request<CodeCompletion>(`/codes/${codeId}/reopen`, { method: "POST" }),
+  dismissFlag: (codeId: number) => request<CodeCompletion>(`/codes/${codeId}/flag/dismiss`, { method: "POST" }),
 
   review: (codeId: number) => request<ReviewData>(`/codes/${codeId}/review`),
   agreement: (codeId: number) => request<Agreement>(`/codes/${codeId}/agreement`),

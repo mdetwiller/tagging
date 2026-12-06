@@ -103,6 +103,17 @@ class TopicsConfig(BaseModel):
         return path
 
 
+class BulkConfig(BaseModel):
+    judgments_after_refinement: int
+    clean_streak: int
+    agreement_warn_below: float
+    spot_check_above: int
+    spot_check_below: int
+    spot_check_band: float
+    correction_warn_at: int
+    page_size: int
+
+
 class Config(BaseModel):
     user_id: int
     cortico_db_path: str
@@ -112,6 +123,7 @@ class Config(BaseModel):
     embeddings: EmbeddingConfig
     drift: DriftConfig
     topics: TopicsConfig
+    bulk: BulkConfig
 
     @property
     def cortico_db_abspath(self) -> Path:

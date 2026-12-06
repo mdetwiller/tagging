@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, errorDetail, errorStatus } from "../lib/api";
+import type { Judged } from "./ReviewPane";
 import type {
   Agreement,
   ChangeType,
@@ -31,6 +32,8 @@ interface Props {
   onDecided: () => Promise<void>;
   /** Marks the proposal's disagreements in the review and scrolls to the first one. */
   onShowDisagreements: (highlightIds: number[]) => void;
+  /** After a verdict is changed from the outlier lists: the review's usual refresh. */
+  onJudged: (judged: Judged) => Promise<void>;
 }
 
 const POLL_MS = 2000;
@@ -132,7 +135,15 @@ function RuleList({ rules, replacedBy }: { rules: string[]; replacedBy?: string[
   );
 }
 
-export default function ProposalPanel({ proposals, drift, onUpdated, onRefresh, onDecided, onShowDisagreements }: Props) {
+export default function ProposalPanel({
+  proposals,
+  drift,
+  onUpdated,
+  onRefresh,
+  onDecided,
+  onShowDisagreements,
+  onJudged,
+}: Props) {
   const [notice, setNotice] = useState<string | null>(null);
   const suggested = proposals?.find((p) => p.status === "suggested");
   const history = proposals?.filter((p) => p.status !== "suggested") ?? [];
@@ -157,6 +168,7 @@ export default function ProposalPanel({ proposals, drift, onUpdated, onRefresh, 
           onDecided={onDecided}
           onNotice={setNotice}
           onShowDisagreements={onShowDisagreements}
+          onJudged={onJudged}
         />
       )}
       {history.length > 0 && (
@@ -186,9 +198,18 @@ interface SuggestedProps {
   onDecided: () => Promise<void>;
   onNotice: (notice: string | null) => void;
   onShowDisagreements: (highlightIds: number[]) => void;
+  onJudged: (judged: Judged) => Promise<void>;
 }
 
-function SuggestedProposal({ proposal, onUpdated, onRefresh, onDecided, onNotice, onShowDisagreements }: SuggestedProps) {
+function SuggestedProposal({
+  proposal,
+  onUpdated,
+  onRefresh,
+  onDecided,
+  onNotice,
+  onShowDisagreements,
+  onJudged,
+}: SuggestedProps) {
   const { base, proposed } = proposal;
   const parts = partsOf(proposal);
   const initial = {
@@ -304,6 +325,10 @@ function SuggestedProposal({ proposal, onUpdated, onRefresh, onDecided, onNotice
         notes.push("Agreement still uses the earlier calls, because what you accepted differs from what was tested.");
       if (chosen.includes("name") || chosen.includes("definition"))
         notes.push("The code's query needs a new embedding before Find more works for it.");
+      const resample = accepted.resample;
+      if (resample?.started)
+        notes.push(`Rerunning the sample's ${resample.highlights} unjudged highlights under the new wording.`);
+      else if (resample) notes.push(`The sample was not rerun: ${resample.reason}`);
       onNotice(notes.join(" "));
       await onDecided();
     });
@@ -419,7 +444,7 @@ function SuggestedProposal({ proposal, onUpdated, onRefresh, onDecided, onNotice
       </div>
       {error && <p className="error">{error}</p>}
       {proposal.score_status !== "none" && <ScoreTable status={proposal.score_status} summary={summary ?? {}} />}
-      {proposal.score_status === "done" && <Outliers proposalId={proposal.id} />}
+      {proposal.score_status === "done" && <Outliers proposalId={proposal.id} codeId={proposal.code_id} onJudged={onJudged} />}
     </section>
   );
 }
@@ -493,7 +518,34 @@ function formatVerdict(human: ProposalOutlier["human"]): string {
   return human === "applied" ? "you: applies" : "you: does not apply";
 }
 
-function OutlierList({ title, items }: { title: string; items: ProposalOutlier[] }) {
+interface OutlierListProps {
+  title: string;
+  items: ProposalOutlier[];
+  codeId: number;
+  onJudged: (judged: Judged) => Promise<void>;
+}
+
+/** Each outlier can be rejudged in place, since refining a code can change what the
+ * researcher thinks belongs to it. The test's numbers keep the verdicts it was scored on. */
+function OutlierList({ title, items, codeId, onJudged }: OutlierListProps) {
+  const [changed, setChanged] = useState<Map<number, ProposalOutlier["human"]>>(new Map());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function rejudge(highlightId: number, applied: boolean) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.judge({ code_id: codeId, highlight_ids: [highlightId], applied });
+      setChanged((prev) => new Map(prev).set(highlightId, applied ? "applied" : "not_applied"));
+      await onJudged({ codeId, highlightIds: [highlightId], applied });
+    } catch (err) {
+      setError(errorDetail(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <>
       <h4>
@@ -503,22 +555,52 @@ function OutlierList({ title, items }: { title: string; items: ProposalOutlier[]
         <p className="muted">None.</p>
       ) : (
         <ul className="outlier-list">
-          {items.map((o) => (
-            <li key={o.highlight_id}>
-              <p className="outlier-text">{o.text}</p>
-              <p className="muted">
-                {formatVerdict(o.human)} · current {formatPercent(o.current_p)} · proposed {formatPercent(o.proposed_p)}
-              </p>
-            </li>
-          ))}
+          {items.map((o) => {
+            const verdict = changed.get(o.highlight_id) ?? o.human;
+            return (
+              <li key={o.highlight_id}>
+                <p className="outlier-text">{o.text}</p>
+                <p className="muted">
+                  {formatVerdict(verdict)}
+                  {verdict !== o.human && ` (changed from ${formatVerdict(o.human).slice(5)})`} · current{" "}
+                  {formatPercent(o.current_p)} · proposed {formatPercent(o.proposed_p)}
+                </p>
+                <div className="outlier-actions">
+                  <button
+                    aria-pressed={verdict === "applied"}
+                    disabled={busy || verdict === "applied"}
+                    onClick={() => rejudge(o.highlight_id, true)}
+                  >
+                    ✓ Applies
+                  </button>
+                  <button
+                    aria-pressed={verdict === "not_applied"}
+                    disabled={busy || verdict === "not_applied"}
+                    onClick={() => rejudge(o.highlight_id, false)}
+                  >
+                    ✗ Doesn't apply
+                  </button>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
+      {error && <p className="error">{error}</p>}
     </>
   );
 }
 
 /** After a finished Jev test: the highlights the proposal still gets wrong, on request. */
-function Outliers({ proposalId }: { proposalId: number }) {
+function Outliers({
+  proposalId,
+  codeId,
+  onJudged,
+}: {
+  proposalId: number;
+  codeId: number;
+  onJudged: (judged: Judged) => Promise<void>;
+}) {
   const [outliers, setOutliers] = useState<ProposalOutliers | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -544,8 +626,12 @@ function Outliers({ proposalId }: { proposalId: number }) {
   }
   return (
     <div className="outliers">
-      <OutlierList title="Newly wrong" items={outliers.newly_wrong} />
-      <OutlierList title="Still wrong" items={outliers.still_wrong} />
+      <p className="muted">
+        Changed your mind about one? Rejudge it here. The numbers above stay as tested; run Test with Jev again to
+        score the proposal against your new verdicts.
+      </p>
+      <OutlierList title="Newly wrong" items={outliers.newly_wrong} codeId={codeId} onJudged={onJudged} />
+      <OutlierList title="Still wrong" items={outliers.still_wrong} codeId={codeId} onJudged={onJudged} />
       <p className="muted">
         {outliers.fixed} fixed · {outliers.agreeing} agreeing throughout
         {outliers.unscored > 0 ? ` · ${outliers.unscored} without an answer` : ""}

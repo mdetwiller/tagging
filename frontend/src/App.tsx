@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorDetail, errorStatus } from "./lib/api";
-import type { Codebook, CodeOut, DriftSpend, EmbeddingStatus, Proposal, RunOverview } from "./lib/types";
+import type { BulkOverview, Codebook, CodeOut, DriftSpend, EmbeddingStatus, Proposal, RunOverview } from "./lib/types";
 import { useRun } from "./lib/useRun";
 import SetupPanel from "./components/SetupPanel";
 import RunControls from "./components/RunControls";
@@ -27,8 +27,11 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [runsFinished, setRunsFinished] = useState(0);
   const onRunFinished = useCallback(() => setRunsFinished((n) => n + 1), []);
-  const { run, error: runError, start: startRun } = useRun(onRunFinished);
+  const { run, error: runError, start: startRun, startBulk, resume: resumeBulk, refresh: refreshRun } = useRun(onRunFinished);
   const [overview, setOverview] = useState<RunOverview | null>(null);
+  const [bulkOverview, setBulkOverview] = useState<BulkOverview | null>(null);
+  // The code whose corrections list the code list's flag asked for, numbered per click.
+  const [correctionsOpen, setCorrectionsOpen] = useState<{ codeId: number; seq: number } | null>(null);
   const [judgmentsChanged, setJudgmentsChanged] = useState(0);
   const onJudgmentsChanged = useCallback(() => setJudgmentsChanged((n) => n + 1), []);
   const [noteFlags, setNoteFlags] = useState<Record<number, boolean>>({});
@@ -132,6 +135,32 @@ export default function App() {
     api.runsOverview().then(setOverview, (err) => setLoadError(errorDetail(err)));
   }, [runsFinished]);
 
+  // Only the newest overview request may set it, so a slow older response can't overwrite it.
+  const bulkOverviewRequest = useRef(0);
+  const refreshBulkOverview = useCallback(() => {
+    const request = ++bulkOverviewRequest.current;
+    api.bulkOverview().then(
+      (o) => {
+        if (request === bulkOverviewRequest.current) setBulkOverview(o);
+      },
+      (err) => setLoadError(errorDetail(err))
+    );
+  }, []);
+
+  // Runs, verdicts (corrections) and edits (stale, reopened) all change it.
+  useEffect(() => {
+    refreshBulkOverview();
+  }, [refreshBulkOverview, runsFinished, judgmentsChanged, codebook]);
+
+  const selectCode = useCallback((codeId: number) => {
+    setSelectedCodeId(codeId);
+    setCorrectionsOpen(null);
+  }, []);
+  const openCorrections = useCallback((codeId: number) => {
+    setSelectedCodeId(codeId);
+    setCorrectionsOpen((prev) => ({ codeId, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
   useEffect(() => {
     refreshSpend();
   }, [refreshSpend]);
@@ -149,9 +178,9 @@ export default function App() {
 
   const onProposalDecided = useCallback(
     async (codeId: number) => {
-      await Promise.all([refreshAll(), refreshProposals(codeId)]);
+      await Promise.all([refreshAll(), refreshProposals(codeId), refreshRun()]);
     },
-    [refreshAll, refreshProposals]
+    [refreshAll, refreshProposals, refreshRun]
   );
 
   // A restore can change any code, so every loaded code's proposals are refetched for their stale marks.
@@ -182,6 +211,13 @@ export default function App() {
   const [keepSetup, setKeepSetup] = useState(false);
   if (setupIncomplete && !keepSetup) setKeepSetup(true);
   const selected = codebook ? findCode(codebook.codes, selectedCodeId) : null;
+  const codeNames = useMemo(
+    () =>
+      Object.fromEntries(
+        (codebook ? codebook.codes.flatMap((c) => [c, ...c.children]) : []).map((c) => [c.id, c.name])
+      ) as Record<number, string>,
+    [codebook]
+  );
   const activeCodes = useMemo(
     () => (codebook ? codebook.codes.flatMap((c) => [c, ...c.children]).filter((c) => c.status === "ACTIVE") : []),
     [codebook]
@@ -224,6 +260,7 @@ export default function App() {
           run={run}
           sampleSize={overview?.sample_size ?? null}
           pollError={runError}
+          codeNames={codeNames}
           onStartSample={startSample}
         />
         {spend && (
@@ -239,12 +276,14 @@ export default function App() {
             run={run}
             overview={overview}
             selectedCodeId={selectedCodeId}
-            onSelect={setSelectedCodeId}
+            onSelect={selectCode}
             onEdited={refreshAll}
             agreementKey={runsFinished + judgmentsChanged}
             noteFlags={noteFlags}
             onNoteSaved={onNoteSaved}
             proposalCodeIds={proposalCodeIds}
+            bulkOverview={bulkOverview}
+            onOpenCorrections={openCorrections}
           />
         )}
       </aside>
@@ -259,6 +298,8 @@ export default function App() {
             run={run}
             onFindMore={startRun}
             onRescoreSample={rescoreSample}
+            onStartBulk={startBulk}
+            onResumeBulk={resumeBulk}
             onChanged={onJudgmentsChanged}
             onSessionEnd={onSessionEnd}
             onNoteSaved={onNoteSaved}
@@ -267,6 +308,8 @@ export default function App() {
             onProposalUpdated={onProposalUpdated}
             onProposalsRefresh={refreshProposals}
             onProposalDecided={onProposalDecided}
+            onBulkChanged={refreshBulkOverview}
+            correctionsSeq={correctionsOpen?.codeId === selected.id ? correctionsOpen.seq : 0}
           />
         ) : (
           <p className="placeholder">Select a code</p>

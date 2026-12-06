@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from ..config import get_config
 from ..models import Code, CodeRevision
 from ..schemas import CodeEdit
+from . import completion
 
 # Fields whose change invalidates the code's search query.
 _QUERY_FIELDS = ("name", "definition")
@@ -74,6 +75,7 @@ def edit_code(db: Session, code_id: int, changes: CodeEdit) -> Code:
         setattr(code, field, after)
     if any(f in wanted for f in _QUERY_FIELDS):
         code.query_stale = True
+        completion.reopen_after_change(db, code.id)
     db.commit()
     db.refresh(code)
     return code

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from ..config import get_config
 from ..db import get_cortico_db, get_tagging_db
 from ..schemas import AcceptProposalRequest, DriftRequest
-from ..services import drift
+from ..services import drift, search_run
 
 router = APIRouter(tags=["drift"])
 
@@ -75,13 +75,23 @@ def score(proposal_id: int) -> dict:
     return {"proposal_id": proposal_id, "score_status": "running"}
 
 
+# Parts that change the question Jev is asked; a threshold change only re-splits the answers.
+RESAMPLE_PARTS = {"name", "definition", "rules"}
+
+
 @router.post("/proposals/{proposal_id}/accept")
 def accept(proposal_id: int, body: AcceptProposalRequest, db: Session = Depends(get_tagging_db)) -> dict:
     """Applies the chosen parts of a suggested proposal; `values` are the researcher's edits.
     409 when the proposal is not suggested, is being scored, or a chosen field has changed
-    since the draft."""
+    since the draft. When a name, definition or rules part is accepted, it also starts a rerun
+    of the code's sample (a paid Jev run, one request per unjudged sample highlight) and
+    reports it in `resample`: {started, run_id, highlights} or {started: false, reason}."""
     values = body.values.model_dump(exclude_unset=True) if body.values else None
-    return _decide(db, lambda: drift.accept(db, proposal_id, list(body.parts), values))
+    out = _decide(db, lambda: drift.accept(db, proposal_id, list(body.parts), values))
+    out["resample"] = None
+    if set(body.parts) & RESAMPLE_PARTS:
+        out["resample"] = search_run.start_rerun_after_accept(out["code_id"], proposal_id)
+    return out
 
 
 @router.post("/proposals/{proposal_id}/dismiss")

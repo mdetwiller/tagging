@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,10 +12,10 @@ from sqlalchemy.pool import StaticPool
 from app.config import get_config
 from app.db import Base, CorticoSession, TaggingSession, get_tagging_db
 from app.main import app
-from app.models import Code, Codebook, CodeExemplar, Coding
+from app.models import Code, Codebook, CodeCompletion, CodeExemplar, Coding, SearchRun
 from app.models_cortico import Highlight
 from app.schemas import CodeEdit
-from app.services import judgments
+from app.services import bulk_state, judgments
 from app.services.codebook_edit import edit_code
 from app.services.export import NoCodebook, build_export
 from app.services.search_run import code_instructions
@@ -203,3 +203,119 @@ def test_export_without_codebook_404(db_c):
         finally:
             app.dependency_overrides.pop(get_tagging_db)
     assert r.status_code == 404
+
+
+def _ago(minutes: int) -> datetime:
+    return datetime.now(timezone.utc) - timedelta(minutes=minutes)
+
+
+def _bulk_run(db, code_id: int, **summary) -> SearchRun:
+    run = SearchRun(
+        scope_code_id=None, status="done", started_at=_ago(120), finished_at=_ago(60),
+        summary={"kind": "bulk", "code_id": code_id, "total": 10, "answered": 8, "positives": 3,
+                 "missing_answers": 1, "failed_requests": 2, **summary},
+    )
+    db.add(run)
+    db.commit()
+    return run
+
+
+def test_final_source_human_and_ai(db, db_c, codes, highlights):
+    a = codes["A"]
+    h0, h1, h2 = highlights[0], highlights[1], highlights[2]
+    _ai(db, a, h0, 0.9)
+    judgments.judge(db, a, [h0[0]], False, db_c)
+    _ai(db, a, h0, 0.95)
+    _ai(db, a, h1, 0.2)
+    _ai(db, a, h1, 0.8)
+    out = build_export(db, db_c)
+    h0_rows = [r for r in _codings(out, a) if r["highlight_id"] == h0[0]]
+    assert [r["final_source"] for r in h0_rows] == [None, "human", None]
+    h1_rows = [r for r in _codings(out, a) if r["highlight_id"] == h1[0]]
+    assert [r["final_source"] for r in h1_rows] == [None, "ai"]
+    assert all((r["final"] is None) == (r["final_source"] is None) for r in _codings(out, a))
+    assert not [r for r in _codings(out, a) if r["highlight_id"] == h2[0]]
+
+
+def test_export_bulk_block(db, db_c, codes):
+    a, p = codes["A"], codes["P"]
+    run = _bulk_run(db, a)
+    x = build_export(db, db_c)["x_tagging"]["codes"]
+    assert x[str(p)]["bulk"] is None
+    bulk = x[str(a)]["bulk"]
+    assert bulk == {
+        "run_id": run.id,
+        "started_at": bulk["started_at"],
+        "finished_at": bulk["finished_at"],
+        "status": "done",
+        "stale": False,
+        "answered": 8,
+        "failed": 2,
+    }
+    assert datetime.fromisoformat(bulk["started_at"]).tzinfo is not None
+    assert abs(datetime.fromisoformat(bulk["finished_at"]) - _ago(60)) < timedelta(minutes=1)
+    # Answered 8 of 10: `failed` is the current gaps, not failed_requests plus missing_answers,
+    # and a done run with gaps is still done.
+    assert bulk_state.state(db, db_c, a)["state"] == "done"
+
+    edit_code(db, a, CodeEdit(definition="A new definition."))
+    db.expire_all()
+    bulk = build_export(db, db_c)["x_tagging"]["codes"][str(a)]["bulk"]
+    assert bulk["stale"] is True
+    assert bulk["run_id"] == run.id
+    assert bulk_state.state(db, db_c, a)["state"] == "stale"
+
+
+def test_export_bulk_block_running(db, db_c, codes):
+    a = codes["A"]
+    run = _bulk_run(db, a)
+    run.status, run.finished_at, run.summary = "running", None, {"kind": "bulk", "code_id": a, "total": 10}
+    db.commit()
+    bulk = build_export(db, db_c)["x_tagging"]["codes"][str(a)]["bulk"]
+    assert bulk == {
+        "run_id": run.id, "started_at": bulk["started_at"], "finished_at": None, "status": "running",
+        "stale": False, "answered": 0, "failed": 10,
+    }
+
+
+def test_export_completed_block(db, db_c, codes):
+    a, p = codes["A"], codes["P"]
+    run = _bulk_run(db, a)
+    db.add(CodeCompletion(code_id=a, action="completed", note="First.", spot_check=None,
+                          bulk_run_id=run.id, created_by=get_config().user_id, created_at=_ago(50)))
+    db.add(CodeCompletion(code_id=a, action="reopened", created_by=get_config().user_id, created_at=_ago(40)))
+    spot = {"shown": 4, "judged": 3, "agreed": 3, "unanswered": 2}
+    db.add(CodeCompletion(code_id=a, action="completed", note="Looks right.", spot_check=spot,
+                          bulk_run_id=run.id, created_by=get_config().user_id, created_at=_ago(30)))
+    db.add(CodeCompletion(code_id=a, action="flag_dismissed", bulk_run_id=run.id,
+                          created_by=get_config().user_id, created_at=_ago(20)))
+    db.commit()
+    x = build_export(db, db_c)["x_tagging"]["codes"]
+    assert x[str(p)]["completed"] is None
+    completed = x[str(a)]["completed"]
+    assert completed["note"] == "Looks right."
+    assert completed["spot_check"] == spot
+    assert abs(datetime.fromisoformat(completed["at"]) - _ago(30)) < timedelta(minutes=1)
+
+    db.add(CodeCompletion(code_id=a, action="reopened", created_by=get_config().user_id))
+    db.commit()
+    assert build_export(db, db_c)["x_tagging"]["codes"][str(a)]["completed"] is None
+
+
+def test_export_review_counts_match_bulk_state(db, db_c, codes, highlights):
+    a, p = codes["A"], codes["P"]
+    run = _bulk_run(db, a)
+    for h, prob in zip(highlights[:4], (0.9, 0.7, 0.3, 0.1)):
+        db.add(Coding(code_id=a, highlight_id=h[0], conversation_id=h[1], is_ai_generated=True,
+                      ai_probability=prob, status="suggested", created_by=get_config().user_id,
+                      run_id=run.id, created_at=_ago(90)))
+    db.commit()
+    judgments.judge(db, a, [highlights[0][0]], False, db_c)
+    judgments.judge(db, a, [highlights[5][0]], True, db_c)
+    x = build_export(db, db_c)["x_tagging"]["codes"]
+    counts = x[str(a)]["review_counts"]
+    assert counts == bulk_state.review_counts(db, db_c, a)
+    assert counts["human_applied"] == 1 and counts["human_not_applied"] == 1
+    assert counts["ai_applied"] == 1 and counts["ai_not_applied"] == 2
+    assert counts["corrections_since_bulk"] == 1
+    assert x[str(p)]["review_counts"] == bulk_state.review_counts(db, db_c, p)

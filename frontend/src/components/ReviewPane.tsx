@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorDetail } from "../lib/api";
-import type { Codebook, CodeOut, Proposal, ReviewData, Row, RowSource, RunStatus } from "../lib/types";
+import type { BulkState, Codebook, CodeOut, Proposal, ReviewData, Row, RowSource, RunStatus, SpotCheck } from "../lib/types";
 import BulkBar from "./BulkBar";
+import BulkTaggingPanel from "./BulkTaggingPanel";
+import BulkTaggingView, { type RenderRows } from "./BulkTaggingView";
+import { patchJudged } from "../lib/rows";
 import FamilyNote from "./FamilyNote";
 import ProposalPanel, { type DriftState } from "./ProposalPanel";
 
@@ -21,6 +24,10 @@ interface Props {
   onFindMore: (codeId: number) => Promise<void>;
   /** Judges the code's current sample highlights again, for this code only. */
   onRescoreSample: (codeId: number) => Promise<void>;
+  /** Starts a bulk run for the code; throws the api error (e.g. a 409 while locked). */
+  onStartBulk: (codeId: number) => Promise<void>;
+  /** Resumes an interrupted bulk run; throws the api error. */
+  onResumeBulk: (runId: number) => Promise<void>;
   /** Called after any judgment or status change, so the code list can refresh agreement. */
   onChanged: () => void;
   /** Ends a review session: "Done reviewing", or leaving the code after enough new judgments. */
@@ -34,9 +41,13 @@ interface Props {
   onProposalsRefresh: (codeId: number) => Promise<void>;
   /** After accept or rollback, which may change the code's name, definition and threshold. */
   onProposalDecided: (codeId: number) => Promise<void>;
+  /** After a bulk run starts or resumes, and after Mark complete, Reopen or Dismiss, so the code list's bulk overview is reloaded. */
+  onBulkChanged: () => void;
+  /** Bumped when the code list's corrections flag is clicked for this code; above 0 opens the list. */
+  correctionsSeq: number;
 }
 
-type Section = "found" | "below_threshold" | "random";
+type Section = "found" | "below_threshold" | "random" | "spot_check" | "above" | "corrections";
 
 /** A row marked as a facilitator turn in this view: it keeps its place, with an undo line. */
 interface JustMarked {
@@ -48,6 +59,9 @@ interface JustMarked {
 export interface Judged {
   codeId: number;
   highlightIds: number[];
+  applied: boolean;
+  /** Set by a star, which also applies the code. */
+  starred?: boolean;
 }
 
 function formatPercent(p: number | null): string {
@@ -58,6 +72,7 @@ const SOURCE_LABELS: Record<RowSource, { label: string; title: string }> = {
   sample: { label: "sample", title: "From the latest sample run" },
   search: { label: "search", title: "A similarity pick from Find more" },
   random: { label: "random", title: "A random pick from Find more" },
+  bulk: { label: "bulk", title: "From the code's bulk run" },
 };
 
 function formatNumber(x: number | null, digits = 2): string {
@@ -72,6 +87,8 @@ export default function ReviewPane({
   run,
   onFindMore,
   onRescoreSample,
+  onStartBulk,
+  onResumeBulk,
   onChanged,
   onSessionEnd,
   onNoteSaved,
@@ -80,6 +97,8 @@ export default function ReviewPane({
   onProposalUpdated,
   onProposalsRefresh,
   onProposalDecided,
+  onBulkChanged,
+  correctionsSeq,
 }: Props) {
   const [data, setData] = useState<ReviewData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -99,6 +118,26 @@ export default function ReviewPane({
   const [scrollTarget, setScrollTarget] = useState<{ id: number } | null>(null);
   const [flagMessage, setFlagMessage] = useState<string | null>(null);
   const [justMarked, setJustMarked] = useState<Map<number, JustMarked>>(new Map());
+  const [bulk, setBulk] = useState<BulkState | null>(null);
+  const [bulkError, setBulkError] = useState<string | null>(null);
+  // The spot-check and the bulk run it was drawn from; it is dropped once that run is no longer current.
+  const [spotCheck, setSpotCheck] = useState<SpotCheck | null>(null);
+  const [spotCheckRunId, setSpotCheckRunId] = useState<number | null>(null);
+  if (spotCheck !== null && bulk !== null && (bulk.state === "stale" || bulk.run?.id !== spotCheckRunId)) {
+    setSpotCheck(null);
+    setSpotCheckRunId(null);
+  }
+  const [showCorrections, setShowCorrections] = useState(correctionsSeq > 0);
+  const [seenCorrectionsSeq, setSeenCorrectionsSeq] = useState(correctionsSeq);
+  if (correctionsSeq !== seenCorrectionsSeq) {
+    setSeenCorrectionsSeq(correctionsSeq);
+    if (correctionsSeq > 0) setShowCorrections(true);
+  }
+  // Highlights the Bulk view lists, so a review refetch keeps their selection.
+  const bulkShownRef = useRef<Set<number>>(new Set());
+  const onBulkShownChange = useCallback((ids: number[]) => {
+    bulkShownRef.current = new Set(ids);
+  }, []);
 
   useEffect(() => {
     if (scrollTarget === null) return;
@@ -106,15 +145,17 @@ export default function ReviewPane({
   }, [scrollTarget]);
 
   // App remounts this component per code (key={codeId}), so unmounting means leaving the code.
-  const sessionRef = useRef({ codeId, count: 0, onSessionEnd });
+  const sessionRef = useRef({ codeId, count: 0, onSessionEnd, bulkRunning: false });
+  const bulkRunning = bulk?.state === "running";
   useEffect(() => {
-    sessionRef.current = { codeId, count: sessionCount, onSessionEnd };
-  }, [codeId, sessionCount, onSessionEnd]);
+    sessionRef.current = { codeId, count: sessionCount, onSessionEnd, bulkRunning };
+  }, [codeId, sessionCount, onSessionEnd, bulkRunning]);
   useEffect(() => {
     const session = sessionRef;
     return () => {
-      const { codeId: id, count, onSessionEnd: end } = session.current;
-      if (count >= SESSION_END_MIN_JUDGMENTS) end(id, count);
+      const { codeId: id, count, onSessionEnd: end, bulkRunning: running } = session.current;
+      // Leaving a code mid bulk run is checking on the run, not ending a review.
+      if (count >= SESSION_END_MIN_JUDGMENTS && !running) end(id, count);
     };
   }, []);
 
@@ -128,6 +169,7 @@ export default function ReviewPane({
         setData(d);
         setError(null);
         const shown = new Set([...d.found, ...d.below_threshold, ...d.random].map((r) => r.highlight_id));
+        for (const id of bulkShownRef.current) shown.add(id);
         setSelected((prev) => {
           const kept = [...prev].filter((id) => shown.has(id));
           return kept.length === prev.size ? prev : new Set(kept);
@@ -139,13 +181,32 @@ export default function ReviewPane({
     );
   }, [codeId]);
 
+  // Judgments move the unlock and edits can make the results stale, so this refetches with the review.
+  const bulkRequestRef = useRef(0);
+  const fetchBulk = useCallback(() => {
+    const request = ++bulkRequestRef.current;
+    return api.bulkState(codeId).then(
+      (b) => {
+        if (request !== bulkRequestRef.current) return;
+        setBulk(b);
+        setBulkError(null);
+      },
+      (err) => {
+        if (request === bulkRequestRef.current) setBulkError(errorDetail(err));
+      }
+    );
+  }, [codeId]);
+
   useEffect(() => {
     const requests = requestRef;
+    const bulkRequests = bulkRequestRef;
     fetchReview();
+    fetchBulk();
     return () => {
       requests.current++;
+      bulkRequests.current++;
     };
-  }, [fetchReview, codebook, refreshKey]);
+  }, [fetchReview, fetchBulk, codebook, refreshKey]);
 
   /** `judged` is the code and highlights of a judgment just written, or null for a status change. */
   const afterChange = useCallback(
@@ -153,10 +214,18 @@ export default function ReviewPane({
       if (judged && judged.codeId === codeId) {
         setSessionJudged((prev) => new Set([...prev, ...judged.highlightIds]));
       }
-      await fetchReview();
+      if (judged) {
+        setSpotCheck((prev) =>
+          prev && {
+            above: patchJudged(prev.above, judged, codeId),
+            below: patchJudged(prev.below, judged, codeId),
+          }
+        );
+      }
+      await Promise.all([fetchReview(), fetchBulk()]);
       onChanged();
     },
-    [codeId, fetchReview, onChanged]
+    [codeId, fetchReview, fetchBulk, onChanged]
   );
 
   async function markFacilitator(row: Row, section: Section, index: number) {
@@ -190,6 +259,40 @@ export default function ReviewPane({
     } finally {
       setStartingFindMore(false);
     }
+  }
+
+  async function startBulk(id: number) {
+    try {
+      await onStartBulk(id);
+      onBulkChanged();
+    } finally {
+      await fetchBulk();
+    }
+  }
+
+  async function resumeBulk(runId: number) {
+    try {
+      await onResumeBulk(runId);
+      onBulkChanged();
+    } finally {
+      await fetchBulk();
+    }
+  }
+
+  async function cancelBulk(runId: number) {
+    await api.cancelRun(runId);
+  }
+
+  async function loadSpotCheck() {
+    const runId = bulk?.run?.id ?? null;
+    const drawn = await api.spotCheck(codeId);
+    setSpotCheck(drawn);
+    setSpotCheckRunId(runId);
+  }
+
+  async function bulkChanged() {
+    await fetchBulk();
+    onBulkChanged();
   }
 
   function showDisagreements(ids: number[]) {
@@ -240,6 +343,9 @@ export default function ReviewPane({
   const findingMore = anyRunning && run?.scope_code_id === codeId;
   const rescoring = anyRunning && run?.summary?.rescore_of != null && run.summary.code_id === codeId;
   const findMoreCount = data.find_more_run_ids.length;
+  // Matches the backend's find-more refusal: a done current bulk run with no unanswered highlights.
+  const bulkDone = bulk?.state === "done" && (bulk.totals?.unanswered ?? 0) === 0;
+  const liveBulk = run?.summary?.kind === "bulk" && run.summary.code_id === codeId ? run : null;
   const otherCodes = activeCodes.filter((c) => c.id !== codeId);
   const rowProps = {
     codeId,
@@ -249,10 +355,27 @@ export default function ReviewPane({
     justMarked,
     onToggle: toggle,
     onJudged: afterChange,
-    onRefresh: () => afterChange(null),
+    onUnstarred: async (highlightId: number) => {
+      const unstar = (rows: Row[]) =>
+        rows.map((r) => (r.highlight_id === highlightId ? { ...r, starred: false } : r));
+      setSpotCheck((prev) => prev && { above: unstar(prev.above), below: unstar(prev.below) });
+      await afterChange(null);
+    },
     onFacilitator: markFacilitator,
     onUndoFacilitator: unmarkFacilitator,
   };
+  const renderBulkRows: RenderRows = (title, section, rows, empty) => (
+    <RowList
+      title={title}
+      section={section}
+      rows={rows.filter((r) => !justMarked.has(r.highlight_id))}
+      empty={empty}
+      onToggleAll={toggleAll}
+      {...rowProps}
+    />
+  );
+  const showBulkView = bulk !== null && (bulk.state === "done" || bulk.state === "interrupted" || bulk.state === "stale");
+  const corrections = bulk?.corrections;
   const facilitatorRows = data.facilitator.filter((r) => !justMarked.has(r.highlight_id));
   const family = codebook.codes.find((p) => p.id === codeId || p.children.some((c) => c.id === codeId));
 
@@ -276,8 +399,14 @@ export default function ReviewPane({
           <div className="find-more">
             <button
               onClick={() => findMore()}
-              disabled={startingFindMore || anyRunning}
-              title={anyRunning && !findingMore ? "Another run is running" : undefined}
+              disabled={startingFindMore || anyRunning || bulkDone}
+              title={
+                bulkDone
+                  ? "every highlight already has a Jev call"
+                  : anyRunning && !findingMore
+                    ? "Another run is running"
+                    : undefined
+              }
             >
               Find more for this code
             </button>{" "}
@@ -307,6 +436,25 @@ export default function ReviewPane({
             )}
             {findMoreError && <p className="error">{findMoreError}</p>}
           </div>
+          <BulkTaggingPanel
+            codeId={codeId}
+            state={bulk}
+            run={liveBulk ?? bulk?.run ?? null}
+            anyRunning={anyRunning}
+            onStart={startBulk}
+            onCancel={cancelBulk}
+            onResume={resumeBulk}
+          />
+          {corrections && corrections.count > 0 && (
+            <button
+              className={`corrections-flag${corrections.warn ? " warn" : ""}`}
+              onClick={() => setShowCorrections(true)}
+              title="Verdicts that overturned Jev's call; click to list them"
+            >
+              ⚑ {corrections.count} corrections since bulk run
+            </button>
+          )}
+          {bulkError && <p className="error">{bulkError}</p>}
         </div>
         <div className="session">
           <span title="Highlights judged since this code was opened">{sessionCount} judged this session</span>
@@ -343,8 +491,22 @@ export default function ReviewPane({
         onRefresh={() => onProposalsRefresh(codeId)}
         onDecided={() => onProposalDecided(codeId)}
         onShowDisagreements={showDisagreements}
+        onJudged={afterChange}
       />
       {flagMessage && <p className="muted">{flagMessage}</p>}
+      {showBulkView && bulk && (
+        <BulkTaggingView
+          codeId={codeId}
+          bulk={bulk}
+          spotCheck={spotCheck}
+          onLoadSpotCheck={loadSpotCheck}
+          showCorrections={showCorrections}
+          onCloseCorrections={() => setShowCorrections(false)}
+          onBulkChanged={bulkChanged}
+          onShownChange={onBulkShownChange}
+          renderRows={renderBulkRows}
+        />
+      )}
       {selected.size > 0 && (
         <BulkBar
           codeId={codeId}
@@ -414,7 +576,7 @@ interface RowListProps {
   onToggle: (id: number) => void;
   onToggleAll: (rows: Row[], on: boolean) => void;
   onJudged: (judged: Judged) => Promise<void>;
-  onRefresh: () => Promise<void>;
+  onUnstarred: (highlightId: number) => Promise<void>;
   onFacilitator: (row: Row, section: Section, index: number) => Promise<void>;
   onUndoFacilitator: (highlightId: number) => Promise<void>;
 }
@@ -525,7 +687,7 @@ interface HighlightRowProps {
   flagged: Set<number>;
   onToggle: (id: number) => void;
   onJudged: (judged: Judged) => Promise<void>;
-  onRefresh: () => Promise<void>;
+  onUnstarred: (highlightId: number) => Promise<void>;
   onFacilitator: () => Promise<void>;
 }
 
@@ -537,7 +699,7 @@ function HighlightRow({
   flagged,
   onToggle,
   onJudged,
-  onRefresh,
+  onUnstarred,
   onFacilitator,
 }: HighlightRowProps) {
   const [expanded, setExpanded] = useState(false);
@@ -551,7 +713,7 @@ function HighlightRow({
     try {
       await api.judge({ code_id: targetCodeId, highlight_ids: [row.highlight_id], applied });
       setPicking(false);
-      await onJudged({ codeId: targetCodeId, highlightIds: [row.highlight_id] });
+      await onJudged({ codeId: targetCodeId, highlightIds: [row.highlight_id], applied });
     } catch (err) {
       setError(errorDetail(err));
     } finally {
@@ -564,8 +726,8 @@ function HighlightRow({
     setError(null);
     try {
       await api.star(codeId, row.highlight_id, !row.starred);
-      if (row.starred) await onRefresh();
-      else await onJudged({ codeId, highlightIds: [row.highlight_id] });
+      if (row.starred) await onUnstarred(row.highlight_id);
+      else await onJudged({ codeId, highlightIds: [row.highlight_id], applied: true, starred: true });
     } catch (err) {
       setError(errorDetail(err));
     } finally {
