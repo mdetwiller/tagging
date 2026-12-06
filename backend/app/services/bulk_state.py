@@ -14,7 +14,7 @@ from . import completion, embeddings, marks, search_run
 from .bulk_unlock import last_change_at, unlock_status
 from .codebook_edit import CodeNotFound
 from .completion import COMPLETED, FLAG_DISMISSED
-from .judgments import Latest, latest_by_pair, row_builder
+from .judgments import Latest, current_samples, latest_by_pair, row_builder
 
 
 def _code(db_t: Session, code_id: int) -> Code:
@@ -169,10 +169,13 @@ def _totals(db_t: Session, code: Code, run: SearchRun | None, facilitator: set[i
     }
 
 
+REVIEW_BUCKETS = ("human_applied", "human_not_applied", "ai_applied", "ai_not_applied", "unanswered")
+
+
 def _review_counts(
     corpus_ids: Iterable[int], latest: dict, code: Code, facilitator: set[int], n_corrections: int
 ) -> dict:
-    counts = {"human_applied": 0, "human_not_applied": 0, "ai_applied": 0, "ai_not_applied": 0, "unanswered": 0}
+    counts = dict.fromkeys(REVIEW_BUCKETS, 0)
     for hid in corpus_ids:
         if hid in facilitator:
             continue
@@ -242,25 +245,38 @@ def state(db_t: Session, db_c: Session, code_id: int) -> dict:
     }
 
 
+UNLOCK_KEYS = ("judged_since_refinement", "needed", "streak", "streak_needed")
+
+
 def overview(db_t: Session, db_c: Session) -> dict[str, dict]:
-    """Code id (as a string) -> {state, unlocked, corrections, warn, complete, totals} for every
-    active code of the current codebook. `unlocked` is computed only with no current bulk run
-    (locked, ready or stale) and is false otherwise. `totals` are the current run's, as in
-    state(); null without a current run, so a stale run's old totals don't show in the list. Verdicts for all codes and completion rows load in one query each; runs are
-    small per-code reads."""
+    """Code id (as a string) -> {state, unlocked, corrections, warn, complete, totals, unlock,
+    agreement, tags, corpus_total, has_sample} for every active code of the current codebook.
+    `unlocked` is computed only with no current bulk run (locked, ready or stale) and is false
+    otherwise. `totals` are the current run's, as in state(); null without a current run, so a
+    stale run's old totals don't show in the list. `unlock` holds unlock_status()'s counts and
+    `agreement` its {n, percent_match} (None when n is 0). `tags` counts non-facilitator
+    highlights whose final is yes (human verdict, else Jev's newest call at the threshold),
+    `corpus_total` the non-facilitator corpus, as review_counts() buckets them. Verdicts,
+    latest rows, the corpus and completion rows load once; runs and unlock_status are per code."""
     codes = embeddings.current_active_codes(db_t)
+    ids = [c.id for c in codes]
     newest = search_run.newest_bulk_runs(db_t)
-    verdicts = _verdicts(db_t, [c.id for c in codes])
+    verdicts = _verdicts(db_t, ids)
+    latest = latest_by_pair(db_t, ids)
+    corpus_ids = list(search_run.corpus(db_c))
     facilitator = marks.facilitator_ids(db_t)
     complete = completion.complete_code_ids(db_t)
+    samples = current_samples(db_t)
     out: dict[str, dict] = {}
     for code in codes:
         run = newest.get(code.id)
         current = _current(db_t, run, code.id)
+        unlock = unlock_status(db_t, code.id)
         needs_unlock = current is None and (run is None or run.status != "running")
-        unlocked = needs_unlock and unlock_status(db_t, code.id)["unlocked"]
+        unlocked = needs_unlock and unlock["unlocked"]
         fixed = _corrections(code, current, _completion_times(db_t, code.id), verdicts, facilitator)
         summary = _corrections_summary(fixed)
+        counts = _review_counts(corpus_ids, latest, code, facilitator, len(fixed))
         out[str(code.id)] = {
             "state": _state_name(run, current, unlocked),
             "unlocked": unlocked,
@@ -268,6 +284,11 @@ def overview(db_t: Session, db_c: Session) -> dict[str, dict]:
             "warn": summary["warn"],
             "complete": code.id in complete,
             "totals": _totals(db_t, code, current, facilitator),
+            "unlock": {k: unlock[k] for k in UNLOCK_KEYS},
+            "agreement": {"n": unlock["agreement"]["n"], "percent_match": unlock["agreement"]["percent_match"]},
+            "tags": counts["human_applied"] + counts["ai_applied"],
+            "corpus_total": sum(counts[k] for k in REVIEW_BUCKETS),
+            "has_sample": code.id in samples,
         }
     return out
 

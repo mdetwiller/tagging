@@ -60,5 +60,5 @@ bulk:  # bulk tagging: one code asked about every highlight
   spot_check_above: 10  # spot-check: random highlights at or above the threshold
   spot_check_below: 10  # spot-check: random highlights within spot_check_band below the threshold
   spot_check_band: 0.15
-  correction_warn_at: 3  # corrections on a bulk-tagged code before the flag turns to a warning
+  correction_warn_at: 5  # corrections on a bulk-tagged code before the flag turns to a warning
   page_size: 50  # highlights per page in the Bulk view

@@ -345,7 +345,8 @@ def test_warn_at_config(db, db_c, codes, highlights, monkeypatch):  # noqa: F811
     assert _state(db, db_c, a)["corrections"]["warn"] is False
     judgments.judge(db, a, [highlights[1][0]], applied=False)
     assert _state(db, db_c, a)["corrections"]["warn"] is True
-    assert bulk_state.overview(db, db_c)[str(a)] == {
+    entry = bulk_state.overview(db, db_c)[str(a)]
+    assert {k: entry[k] for k in ("state", "unlocked", "corrections", "warn", "complete", "totals")} == {
         "state": "done", "unlocked": False, "corrections": 2, "warn": True, "complete": False,
         "totals": {"above": 2, "below": 0, "unanswered": 0},
     }
@@ -365,6 +366,11 @@ def test_overview_matches_state(db, db_c, codes, highlights, client, unlocked): 
             "corrections": s["corrections"]["count"],
             "warn": s["corrections"]["warn"], "complete": s["complete"],
             "totals": s["totals"] if s["state"] != "stale" else None,
+            "unlock": {k: s["unlock"][k] for k in ("judged_since_refinement", "needed", "streak", "streak_needed")},
+            "agreement": {k: s["unlock"]["agreement"][k] for k in ("n", "percent_match")},
+            "tags": s["review_counts"]["human_applied"] + s["review_counts"]["ai_applied"],
+            "corpus_total": sum(v for k, v in s["review_counts"].items() if k != "corrections_since_bulk"),
+            "has_sample": code_id in judgments.current_samples(db),
         }
         assert body[str(code_id)] == expected
     assert body[str(a)]["corrections"] == 1
@@ -443,3 +449,59 @@ def test_corrections_ignoring_dismissal(db, db_c, codes, highlights):  # noqa: F
     db.expire_all()
     assert bulk_state.corrections(db, a) == []
     assert bulk_state.corrections(db, a, ignore_dismissed=True) == sorted([highlights[0][0], highlights[1][0]])
+
+
+def test_overview_unlock_and_agreement(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    entry = bulk_state.overview(db, db_c)[str(a)]
+    assert entry["agreement"] == {"n": 0, "percent_match": None}
+    for i, h in enumerate(highlights[:4]):
+        _ai(db, a, h, 0.9, None)
+        _human(db, a, h, True, minutes_ago=10 - i)
+    db.expire_all()
+    entry = bulk_state.overview(db, db_c)[str(a)]
+    assert entry["unlock"] == {
+        "judged_since_refinement": 0, "needed": get_config().bulk.judgments_after_refinement,
+        "streak": 4, "streak_needed": get_config().bulk.clean_streak,
+    }
+    assert entry["agreement"] == {"n": 4, "percent_match": 1.0}
+
+
+def test_overview_tags_count(db, db_c, codes, highlights, facilitator):  # noqa: F811
+    a = codes["A"]
+    _human(db, a, highlights[0], True, minutes_ago=10)
+    _ai(db, a, highlights[1], 0.9, None)
+    _ai(db, a, highlights[2], 0.2, None)
+    _human(db, a, highlights[3], True, minutes_ago=10)
+    facilitator([highlights[3][0]])
+    db.expire_all()
+    entry = bulk_state.overview(db, db_c)[str(a)]
+    assert entry["tags"] == 2
+    assert entry["corpus_total"] == CORPUS - 1
+    assert entry["has_sample"] is False
+
+
+def test_overview_has_sample(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    run = SearchRun(
+        scope_code_id=None, status="done", started_at=_ago(120), finished_at=_ago(60),
+        summary={"kind": "sample", "codes": {str(a): {"tries": 1, "positives": 1}}},
+    )
+    db.add(run)
+    db.commit()
+    entries = bulk_state.overview(db, db_c)
+    assert entries[str(a)]["has_sample"] is True
+    assert entries[str(codes["B"])]["has_sample"] is False
+
+
+def test_overview_warns_at_five(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    assert get_config().bulk.correction_warn_at == 5
+    _bulk_with(db, a, highlights, [0.9] * 5)
+    judgments.judge(db, a, [h for h, _ in highlights[:4]], applied=False)
+    db.expire_all()
+    assert bulk_state.overview(db, db_c)[str(a)]["warn"] is False
+    judgments.judge(db, a, [highlights[4][0]], applied=False)
+    db.expire_all()
+    entry = bulk_state.overview(db, db_c)[str(a)]
+    assert (entry["corrections"], entry["warn"]) == (5, True)
