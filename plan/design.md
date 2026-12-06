@@ -209,6 +209,16 @@ sentence). The terms below are defined in `GLOSSARY.md`.
 - **The merge pass and `drift.merge_rules` are retired.** Old proposals keep `ai_metadata.merge`.
 - **Open idea, not in scope:** the model asks the researcher one question about the
   disagreements before drafting.
+- **Open idea, not in scope** (requested 2026-12-05): after a code has been revised five times,
+  offer an option for the AI to suggest splitting the code or merging it with another, for when
+  its meaning keeps swinging between wider and narrower. The app has no split or merge today
+  (it is done by hand with "+ child", edits and retire), and verdicts belong to one code, so
+  new codes would start with no verdicts and a locked bulk unlock. Two shapes were sketched,
+  neither chosen: advice only (a panel with each new code's name, definition and fitting
+  highlights; the researcher makes the change by hand), or one click (create the new codes,
+  retire the old, and sort existing verdicts into them, each moved verdict being the AI's guess
+  to review). As of 2026-12-05 Shared cultural life is the nearest code, with 6 name or
+  definition edits and 4 accepted proposals.
 
 Prototype check (2026-11-29, `plan/prototypes/drift-prompt/`): the old and new prompts on
 `gpt-6.2-sol` (low effort), on Human relationships, Education, Information media and
