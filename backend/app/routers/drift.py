@@ -61,6 +61,17 @@ def outliers(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@router.get("/proposals/{proposal_id}/disagreements")
+def disagreement_rows(
+    proposal_id: int, db: Session = Depends(get_tagging_db), db_c: Session = Depends(get_cortico_db)
+) -> dict:
+    """The proposal's disagreements as review rows, for the panel's in-place verdicts."""
+    try:
+        return drift.disagreement_rows(db_c, db, proposal_id)
+    except drift.ProposalNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @router.post("/proposals/{proposal_id}/score", status_code=202)
 def score(proposal_id: int) -> dict:
     """Test with Jev: scores the suggested proposal against the code's human-judged

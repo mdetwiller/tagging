@@ -447,3 +447,57 @@ def test_review_rows_carry_edge_case(client, db, codes, highlights):
     body = client.get(f"/codes/{a}/review").json()
     row = next(r for r in body["found"] if r["highlight_id"] == h)
     assert row["edge_case"] is True
+
+
+def _deck_setup(db, codes, highlights) -> dict:
+    """Code A with a sample (h0 yes, h1 no) and a find-more run (h3 yes, h4 random no, h5 no,
+    h6 yes, h7 facilitator yes), plus a judged-yes h15 from no run."""
+    a = codes["A"]
+    hl, h = highlights, [x[0] for x in highlights]
+    sample = _sample_run(db, [(hl[0], {a: 0.9}), (hl[1], {a: 0.2})])
+    run = _run_rows(db, a, [(h[3], "similarity"), (h[4], "random"), (h[5], "similarity"), (h[6], "similarity"), (h[7], "similarity")])
+    for i, p in ((3, 0.8), (4, 0.1), (5, 0.3), (6, 0.95), (7, 0.9)):
+        _ai(db, a, hl[i], p, run)
+    judgments.set_facilitator(db, [h[7]], True)
+    judgments.judge(db, a, [h[15]], True)
+    return {"code": a, "sample": sample, "h": h}
+
+
+def test_deck_merges_sample_and_find_more_yes(client, db, codes, highlights):
+    s = _deck_setup(db, codes, highlights)
+    h = s["h"]
+    try:
+        body = client.get(f"/codes/{s['code']}/review").json()
+    finally:
+        judgments.set_facilitator(db, [h[7]], False)
+    assert sorted(_ids(body["deck"])) == sorted([h[0], h[1], h[3], h[6]])
+    # Existing sections are unchanged.
+    assert _ids(body["below_threshold"]) == [h[5]]
+    assert set(body["deck"][0]) == set(body["found"][0])
+
+
+def test_deck_unjudged_first(client, db, codes, highlights):
+    s = _deck_setup(db, codes, highlights)
+    h = s["h"]
+    judgments.judge(db, s["code"], [h[0], h[6]], False)
+    try:
+        deck = client.get(f"/codes/{s['code']}/review").json()["deck"]
+    finally:
+        judgments.set_facilitator(db, [h[7]], False)
+    assert sorted(_ids(deck[:2])) == sorted([h[1], h[3]])
+    assert sorted(_ids(deck[2:])) == sorted([h[0], h[6]])
+    assert all(r["human"] is None for r in deck[:2]) and all(r["human"] == "not_applied" for r in deck[2:])
+
+
+def test_deck_order_stable(client, db, codes, highlights):
+    s = _deck_setup(db, codes, highlights)
+    try:
+        first = _ids(client.get(f"/codes/{s['code']}/review").json()["deck"])
+        second = _ids(client.get(f"/codes/{s['code']}/review").json()["deck"])
+    finally:
+        judgments.set_facilitator(db, [s["h"][7]], False)
+    assert first == second and len(first) == 4
+
+
+def test_deck_without_runs_is_empty(client, codes):
+    assert client.get(f"/codes/{codes['A']}/review").json()["deck"] == []

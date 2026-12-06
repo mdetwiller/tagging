@@ -676,6 +676,18 @@ def outliers(db_c: Session, db_t: Session, proposal_id: int) -> dict:
     return result
 
 
+def disagreement_rows(db_c: Session, db_t: Session, proposal_id: int) -> dict:
+    """The proposal's disagreements as review rows, in the proposal's stored order, with each
+    highlight's current verdict and edge-case mark; facilitator turns are left out."""
+    proposal = get_proposal(db_t, proposal_id)
+    code = db_t.get(Code, proposal.code_id)
+    facilitator_at = marks.facilitator_marked_at(db_t)
+    ids = [h for h in dict.fromkeys(proposal.disagreements or []) if h not in facilitator_at]
+    this_code = judgments.latest_by_pair(db_t, [code.id], ids) if ids else {}
+    row = judgments.row_builder(db_t, db_c, code, this_code, ids, {}, facilitator_at)
+    return {"rows": [row(h) for h in ids]}
+
+
 def start_score(proposal_id: int) -> None:
     """Marks a suggested proposal's score running and runs it on a daemon thread with its own
     sessions. Raises ProposalNotFound, or ScoreConflict when the proposal is not suggested, its

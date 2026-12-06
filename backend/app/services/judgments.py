@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass
 from typing import Callable, Iterable, Literal
 
@@ -386,7 +387,8 @@ def review(db: Session, db_c: Session, code_id: int) -> dict:
 
     # Newest mark first.
     facilitator_ids = sorted(facilitator_at, key=lambda h: facilitator_at[h], reverse=True)
-    listed = list(dict.fromkeys(found_ids + below_ids + random_ids + facilitator_ids))
+    deck_ids = _deck(code, this_code, sample_ids, [hid for _, hid, _ in search_rows], facilitator_at, sample_run_id)
+    listed = list(dict.fromkeys(found_ids + below_ids + random_ids + facilitator_ids + deck_ids))
     row = row_builder(db, db_c, code, this_code, listed, source, facilitator_at)
 
     return {
@@ -398,4 +400,32 @@ def review(db: Session, db_c: Session, code_id: int) -> dict:
         "below_threshold": [row(h) for h in below_ids],
         "random": [row(h) for h in random_ids],
         "facilitator": [row(h) for h in facilitator_ids],
+        "deck": [row(h) for h in deck_ids],
     }
+
+
+def _deck(
+    code: Code,
+    this_code: dict[tuple[int, int], Latest],
+    sample_ids: list[int],
+    find_more_ids: list[int],
+    facilitator_at: dict[int, object],
+    sample_run_id: int | None,
+) -> list[int]:
+    """The review deck: the current sample plus find-more highlights Jev scored at or above the
+    threshold, facilitator turns left out. Unjudged first, then judged; each group sorted and
+    shuffled with the sample run id as seed, so the order is stable between calls and doesn't
+    reveal how a highlight got into the deck."""
+    def ai_yes(h: int) -> bool:
+        p = this_code.get((code.id, h), Latest()).ai_probability
+        return p is not None and p >= code.threshold
+
+    ids = set(sample_ids) | {h for h in find_more_ids if ai_yes(h)}
+    ids -= facilitator_at.keys()
+    judged = {h for h in ids if this_code.get((code.id, h), Latest()).human is not None}
+    rng = random.Random(sample_run_id if sample_run_id is not None else 0)
+    out: list[int] = []
+    for group in (sorted(ids - judged), sorted(judged)):
+        rng.shuffle(group)
+        out += group
+    return out
