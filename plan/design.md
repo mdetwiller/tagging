@@ -314,7 +314,7 @@ defined in `GLOSSARY.md`.
   code's own review.
 - The code shows "⚑ N corrections since bulk run" in the code list and its review header,
   counted since the latest of: the bulk run finishing, the code being marked complete, or the
-  flag being dismissed. It turns to a warning colour at `bulk.correction_warn_at: 3`. Clicking
+  flag being dismissed. It turns to a warning colour at `bulk.correction_warn_at: 5`. Clicking
   it opens the code's review filtered to the corrected highlights.
 - The flag only informs: it doesn't reopen a complete code or start a drift draft. Pressing
   "Done reviewing" in that code's review sends the corrections to drift as disagreements as

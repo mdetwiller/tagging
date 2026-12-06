@@ -1533,3 +1533,86 @@ select.deck-addcode {
   gap: 8px;
   margin: 8px 0;
 }
+
+/* Getting started (prototype tab 1). */
+.gs {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 6px 6px 30px;
+}
+
+.gs h2 {
+  margin: 0 0 4px;
+}
+
+.gs-intro {
+  margin: 0 0 18px;
+}
+
+.gs-topic {
+  display: flex;
+  gap: 14px;
+  padding: 10px 6px;
+  border-bottom: 1px solid #f0f0f0;
+  align-items: flex-start;
+}
+
+.gs-name {
+  font-weight: 600;
+  width: 220px;
+  flex: none;
+}
+
+.gs-def {
+  flex: 1;
+  color: #666;
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
+.gs-topic.gone .gs-name,
+.gs-topic.gone .gs-def {
+  text-decoration: line-through;
+  color: #bbb;
+}
+
+.gs-add {
+  margin: 14px 0 26px;
+}
+
+.gs-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gs-add-form input,
+.gs-add-form textarea {
+  padding: 8px 10px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+}
+
+.gs-run {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+/* Researcher setup: quiet, at the bottom of the sidebar. */
+.researcher {
+  margin-top: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.researcher .panel {
+  align-self: stretch;
+}
+
+.researcher-toggle {
+  color: #6e7781;
+  font-size: 0.86rem;
+}

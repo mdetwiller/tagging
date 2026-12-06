@@ -324,8 +324,8 @@ def bulk_highlights(db_t: Session, db_c: Session, code_id: int, page: int) -> di
 
 
 def spot_check(db_t: Session, db_c: Session, code_id: int, rng: random.Random) -> dict:
-    """{bands: [{center, rows}], below_threshold}: for each `bulk.spot_check_bands` center, high to
-    low, up to `bulk.spot_check_per_band` random highlights the current bulk run called within
+    """{bands: [{center, rows}], below_threshold}: for each `bulk.spot_check_bands` center, in configured order
+    (high to low by default), up to `bulk.spot_check_per_band` random highlights the current bulk run called within
     [center - halfwidth, center + halfwidth) (the top band also takes 1.0), and up to
     `bulk.spot_check_below_threshold` it called below the threshold, leaving out facilitator turns
     and highlights with a verdict. A band wholly below the threshold is left out; one straddling it
