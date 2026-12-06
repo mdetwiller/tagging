@@ -218,6 +218,34 @@ def test_instructions_include_human_examples(codes, sessions, highlight_ids, con
     assert first_words(texts[highlight_ids[12]]) not in instructions
 
 
+def test_code_instructions_sends_edge_cases_once(codes, sessions, highlight_ids):
+    a = codes["A"]
+    db_c, db_t = sessions
+    accepted_hid = highlight_ids[20]
+    edge_hids = highlight_ids[21:26]
+    judgments.judge(db_t, a, [accepted_hid], True, db_c=db_c)
+    for hid in edge_hids:  # oldest first
+        judgments.judge(db_t, a, [hid], True, db_c=db_c, edge_case=True)
+    texts = {h.id: h.text for h in db_c.scalars(select(Highlight).where(Highlight.id.in_(highlight_ids[20:26])))}
+    first_words = lambda t: " ".join(t.split()[:10])  # noqa: E731
+    instructions = search_run.code_instructions(db_t, db_t.get(Code, a), texts)
+    fits, boundary = instructions.split("Borderline examples that still fit:")
+    assert first_words(texts[accepted_hid]) in fits
+    for hid in edge_hids[:2]:
+        assert first_words(texts[hid]) not in instructions
+    for hid in edge_hids[2:]:
+        assert first_words(texts[hid]) in boundary
+        assert first_words(texts[hid]) not in fits
+    # A facilitator turn is not a boundary example.
+    judgments.set_facilitator(db_t, [edge_hids[-1]], True)
+    try:
+        instructions = search_run.code_instructions(db_t, db_t.get(Code, a), texts)
+        assert first_words(texts[edge_hids[-1]]) not in instructions
+    finally:
+        # Facilitator marks are global; other tests' pools count every highlight.
+        judgments.set_facilitator(db_t, [edge_hids[-1]], False)
+
+
 def test_missing_answer_no_null_row(codes, sessions, highlight_ids, concurrency):
     a, b = codes["A"], codes["B"]
     client = FakeJev(lambda h, c: 0.9 if c == a else None)

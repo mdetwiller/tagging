@@ -52,6 +52,14 @@ def test_instructions_without_definition():
         assert "None" not in text
 
 
+def test_build_instructions_boundary_section():
+    text = jev.build_instructions(_code(), [], ["accepted 0"], ["rejected 0"], boundary=["short text"])
+    assert "Borderline examples that still fit:" in text
+    boundary = text.split("Borderline examples that still fit:")[1]
+    assert "short text" in boundary and "accepted 0" not in boundary
+    assert "Borderline examples" not in jev.build_instructions(_code(), [], ["accepted 0"], [], boundary=())
+
+
 def test_request_has_one_noul_question_per_code():
     highlight = {"id": 42, "text": "My neighbour shovelled my drive."}
     body = jev.build_request(highlight, [(7, "instr seven"), (9, "instr nine")], "jev-latest")

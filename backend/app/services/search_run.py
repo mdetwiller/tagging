@@ -98,7 +98,7 @@ def code_instructions(
     must cover the code's human-judged highlights. `override` is shaped like a drift proposal's
     `proposed` (any of name, definition, threshold, include, exclude); its keys win over the
     code's current values. Threshold is not part of the text. Starred highlights are always
-    "fits" examples, after the imported exemplars."""
+    "fits" examples, after the imported exemplars; the newest edge cases are borderline examples."""
     override = override or {}
     exemplars = list(
         db_t.scalars(select(CodeExemplar).where(CodeExemplar.code_id == code.id).order_by(CodeExemplar.id))
@@ -110,7 +110,15 @@ def code_instructions(
     # Oldest stars first, so lowering the config limit keeps the earliest ones.
     starred_ids = starred_ids[: get_config().jev.max_starred_examples]
     starred = [texts[h] for h in starred_ids]
-    accepted, rejected = _human_examples(db_t, code.id, texts, exclude_highlight, skip=set(starred_ids))
+    all_edge_ids = marks.edge_case_ids(db_t, code.id)
+    edge_ids = [h for h in all_edge_ids if h != exclude_highlight and h not in facilitator and h in texts]
+    # Newest edge cases, so each new one shows Jev the current boundary. Older ones are not
+    # ordinary accepted examples either: an edge case is a weak yes.
+    edge_max = get_config().jev.max_edge_examples
+    edge_ids = edge_ids[-edge_max:] if edge_max > 0 else []
+    accepted, rejected = _human_examples(
+        db_t, code.id, texts, exclude_highlight, skip=set(starred_ids) | set(all_edge_ids)
+    )
     include, exclude = rules.current_rules(db_t, code.id)
     return build_instructions(
         code,
@@ -118,6 +126,7 @@ def code_instructions(
         accepted,
         rejected,
         starred=starred,
+        boundary=[texts[h] for h in edge_ids],
         include=override.get("include", include),
         exclude=override.get("exclude", exclude),
         name=override.get("name"),

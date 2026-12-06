@@ -53,6 +53,7 @@ class JevConfig(BaseModel):
     backoff_start_seconds: float
     state_note: str
     max_starred_examples: int = 5
+    max_edge_examples: int = 3
 
 
 class EmbeddingConfig(BaseModel):

@@ -47,10 +47,12 @@ def build_instructions(
     name: str | None = None,
     definition: str | None = None,
     starred: Sequence[str] = (),
+    boundary: Sequence[str] = (),
 ) -> str:
     """Noul instructions for one code. `accepted` and `rejected` are newest first. `name` and
     `definition`, when given, replace the code's own (to score a proposal). `starred` texts are
-    pinned "fits" examples, not limited by MAX_HUMAN_EXAMPLES."""
+    pinned "fits" examples, not limited by MAX_HUMAN_EXAMPLES. `boundary` texts (edge cases) get their
+    own section: borderline examples that still fit."""
     name = code.name if name is None else name
     definition = ((code.definition if definition is None else definition) or "").strip()
     lines = [f"Does this highlight fit the code \"{name}\"?"]
@@ -72,6 +74,9 @@ def build_instructions(
     if fits:
         lines.append("Examples that fit:")
         lines.extend(f"- {t}" for t in fits)
+    if boundary:
+        lines.append("Borderline examples that still fit:")
+        lines.extend(f"- {_clip(t)}" for t in boundary)
     if not_fits:
         lines.append("Examples that do not fit:")
         lines.extend(f"- {t}" for t in not_fits)
