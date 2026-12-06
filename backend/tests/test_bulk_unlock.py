@@ -271,3 +271,48 @@ def test_rules_only_restore_locks_again(db, code, highlights):
     status = bulk_unlock.unlock_status(db, code)
     assert status["unlocked"] is False
     assert status["judged_since_refinement"] == 0
+
+
+def test_streak_breaker_reported(db, code, highlights):
+    pairs = [(True, True), (True, True), (False, True), (True, True), (False, False)]
+    _verdicts(db, code, highlights, pairs)
+    status = bulk_unlock.unlock_status(db, code)
+    assert status["streak"] == 2
+    assert status["streak_breaker"] == {"highlight_id": highlights[2][0], "human": False, "ai_probability": 0.9}
+
+
+def test_no_breaker_on_clean_streak(db, code, highlights):
+    _verdicts(db, code, highlights, [(True, True), (True, None), (False, False)])
+    status = bulk_unlock.unlock_status(db, code)
+    assert status["streak"] == 2
+    assert status["streak_breaker"] is None
+
+
+def test_breaker_before_last_change_is_not_reported(db, code, highlights):
+    _verdicts(db, code, highlights, [(True, False)])
+    _revision(db, code, "definition", _later())
+    assert bulk_unlock.unlock_status(db, code)["streak_breaker"] is None
+
+
+def test_changed_at_is_none_without_a_change(db, code):
+    status = bulk_unlock.unlock_status(db, code)
+    assert status["changed_at"] is None
+    assert status["change_kind"] is None
+
+
+def test_changed_at_reported(db, code):
+    at = _earlier()
+    _revision(db, code, "definition", at)
+    status = bulk_unlock.unlock_status(db, code)
+    assert datetime.fromisoformat(status["changed_at"]).replace(tzinfo=None) == at.replace(tzinfo=None)
+    assert status["change_kind"] == "revision"
+
+
+def test_change_kind_rules_when_rules_row_is_newest(db, code):
+    _revision(db, code, "definition", _earlier() - timedelta(minutes=5))
+    at = _earlier()
+    db.add(CodeRules(code_id=code, include=["x"], exclude=[], source="proposal", created_at=at))
+    db.commit()
+    status = bulk_unlock.unlock_status(db, code)
+    assert status["change_kind"] == "rules"
+    assert datetime.fromisoformat(status["changed_at"]).replace(tzinfo=None) == at.replace(tzinfo=None)

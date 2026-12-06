@@ -23,7 +23,7 @@ Milestones 1 and 2 (drift proposals), highlight marks (facilitator turns, stars)
 | Run backend | `cd backend && .venv/bin/uvicorn app.main:app --port 8010` (no `--reload`; `GET /health` returns `{"ok":true}`) |
 | Stop backend | `lsof -ti tcp:8010 -sTCP:LISTEN \| xargs kill` (stop by port, because `--reload` workers orphan and don't show as uvicorn; `-sTCP:LISTEN` matters, because without it the Claude app's browser connection to the backend is listed too and gets killed) |
 | Run frontend | `cd frontend && npm run dev`, then open http://localhost:5176 |
-| Test | `cd backend && .venv/bin/python -m pytest -q` (367 tests, about 22 s) |
+| Test | `cd backend && .venv/bin/python -m pytest -q` (373 tests, about 23 s) |
 | Typecheck | `cd frontend && npx tsc -b --noEmit` |
 | Lint | `cd frontend && npm run lint` (oxlint; exits 0 with no warnings) |
 | Build | `cd frontend && npm run build` |
