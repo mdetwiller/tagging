@@ -140,51 +140,23 @@ interface RowProps {
 }
 
 function CodeRow({ code, child, entry, selected, onSelect, onEdited, onOpenCorrections }: RowProps) {
-  const [editing, setEditing] = useState(false);
-  const [name, setName] = useState(code.name);
-  const [definition, setDefinition] = useState(code.definition);
-  const [threshold, setThreshold] = useState(String(code.threshold));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const retired = code.status === "RETIRED";
   const flagged = entry?.complete === true && entry.warn;
 
-  function startEditing() {
-    setName(code.name);
-    setDefinition(code.definition);
-    setThreshold(String(code.threshold));
-    setError(null);
-    setEditing(true);
-  }
-
-  async function patch(changes: CodeEdit): Promise<boolean> {
-    if (Object.keys(changes).length === 0) return true;
+  async function patch(changes: CodeEdit) {
     setSaving(true);
     setError(null);
     try {
       await api.editCode(code.id, changes);
       await onEdited();
-      return true;
     } catch (err) {
       setError(errorDetail(err));
-      return false;
     } finally {
       setSaving(false);
     }
-  }
-
-  async function save() {
-    const changes: CodeEdit = {};
-    if (name.trim() !== code.name) changes.name = name.trim();
-    if (definition !== code.definition) changes.definition = definition;
-    const t = Number(threshold);
-    if (threshold.trim() === "" || Number.isNaN(t)) {
-      setError("Threshold must be a number from 0 to 1.");
-      return;
-    }
-    if (t !== code.threshold) changes.threshold = t;
-    if (await patch(changes)) setEditing(false);
   }
 
   return (
@@ -211,45 +183,9 @@ function CodeRow({ code, child, entry, selected, onSelect, onEdited, onOpenCorre
       </div>
       {selected && (
         <div className="code-actions">
-          {!editing && (
-            <button onClick={startEditing} disabled={saving}>
-              Edit
-            </button>
-          )}{" "}
           <button onClick={() => patch({ status: retired ? "ACTIVE" : "RETIRED" })} disabled={saving}>
             {retired ? "Unretire" : "Retire"}
           </button>
-        </div>
-      )}
-      {selected && editing && (
-        <div className="code-editor">
-          <label>
-            Name
-            <input value={name} onChange={(e) => setName(e.target.value)} />
-          </label>
-          <label>
-            Definition
-            <textarea rows={4} value={definition} onChange={(e) => setDefinition(e.target.value)} />
-          </label>
-          <label>
-            Threshold
-            <input
-              type="number"
-              min={0}
-              max={1}
-              step={0.05}
-              value={threshold}
-              onChange={(e) => setThreshold(e.target.value)}
-            />
-          </label>
-          <div>
-            <button onClick={save} disabled={saving}>
-              {saving ? "Saving…" : "Save"}
-            </button>{" "}
-            <button onClick={() => setEditing(false)} disabled={saving}>
-              Cancel
-            </button>
-          </div>
         </div>
       )}
       {error && <p className="error">{error}</p>}

@@ -1,8 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorDetail } from "../lib/api";
-import type { BulkState, Codebook, CodeOut, Proposal, ReviewData, Row, RowSource, RunStatus, SpotCheck } from "../lib/types";
+import { stageOf } from "../lib/stage";
+import type {
+  BulkOverviewEntry,
+  BulkState,
+  Codebook,
+  CodeOut,
+  Proposal,
+  ReviewData,
+  Row,
+  RowSource,
+  RunStatus,
+  SpotCheck,
+} from "../lib/types";
 import BulkBar from "./BulkBar";
-import BulkTaggingPanel from "./BulkTaggingPanel";
+import CodeHeader from "./CodeHeader";
 import BulkTaggingView, { type RenderRows } from "./BulkTaggingView";
 import { mapSpotRows, patchJudged } from "../lib/rows";
 import FamilyNote from "./FamilyNote";
@@ -20,17 +32,19 @@ interface Props {
   refreshKey: number;
   /** The newest run, polled by App while it runs. */
   run: RunStatus | null;
-  /** Starts a find-more run for the code; throws the api error (e.g. a 409). */
-  onFindMore: (codeId: number) => Promise<void>;
-  /** Judges the code's current sample highlights again, for this code only. */
-  onRescoreSample: (codeId: number) => Promise<void>;
+  /** Find more, a sample rerun (`rescoreSample`) or a fresh one-code sample (`sample`); throws the api error. */
+  onStartRun: (codeId: number, rescoreSample?: boolean, sample?: boolean) => Promise<void>;
   /** Starts a bulk run for the code; throws the api error (e.g. a 409 while locked). */
   onStartBulk: (codeId: number) => Promise<void>;
   /** Resumes an interrupted bulk run; throws the api error. */
   onResumeBulk: (runId: number) => Promise<void>;
+  /** This code's entry in GET /bulk/overview; undefined until it loads (and for a retired code). */
+  overview: BulkOverviewEntry | undefined;
+  /** After the header saves a name, definition or threshold edit: reloads the codebook. */
+  onEdited: () => Promise<void>;
   /** Called after any judgment or status change, so the code list can refresh agreement. */
   onChanged: () => void;
-  /** Ends a review session: "Done reviewing", or leaving the code after enough new judgments. */
+  /** Ends a review session: "Check for drift" in the header, or leaving the code after enough new judgments. */
   onSessionEnd: (codeId: number, judgments: number) => void;
   /** This code's proposals, newest first; undefined until loaded. */
   proposals: Proposal[] | undefined;
@@ -63,10 +77,6 @@ export interface Judged {
   starred?: boolean;
 }
 
-function formatPercent(p: number | null): string {
-  return p === null ? "—" : `${Math.round(p * 100)}%`;
-}
-
 const SOURCE_LABELS: Record<RowSource, { label: string; title: string }> = {
   sample: { label: "sample", title: "From the latest sample run" },
   search: { label: "search", title: "A similarity pick from Find more" },
@@ -84,10 +94,11 @@ export default function ReviewPane({
   activeCodes,
   refreshKey,
   run,
-  onFindMore,
-  onRescoreSample,
+  onStartRun,
   onStartBulk,
   onResumeBulk,
+  overview,
+  onEdited,
   onChanged,
   onSessionEnd,
   proposals,
@@ -100,8 +111,6 @@ export default function ReviewPane({
 }: Props) {
   const [data, setData] = useState<ReviewData | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [findMoreError, setFindMoreError] = useState<string | null>(null);
-  const [startingFindMore, setStartingFindMore] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   // Distinct highlights judged for this code (not other codes) since it was opened.
   const [sessionJudged, setSessionJudged] = useState<Set<number>>(new Set());
@@ -242,40 +251,6 @@ export default function ReviewPane({
     setSelected(new Set());
   }
 
-  async function findMore(rescore = false) {
-    setStartingFindMore(true);
-    setFindMoreError(null);
-    try {
-      await (rescore ? onRescoreSample(codeId) : onFindMore(codeId));
-    } catch (err) {
-      setFindMoreError(errorDetail(err));
-    } finally {
-      setStartingFindMore(false);
-    }
-  }
-
-  async function startBulk(id: number) {
-    try {
-      await onStartBulk(id);
-      onBulkChanged();
-    } finally {
-      await fetchBulk();
-    }
-  }
-
-  async function resumeBulk(runId: number) {
-    try {
-      await onResumeBulk(runId);
-      onBulkChanged();
-    } finally {
-      await fetchBulk();
-    }
-  }
-
-  async function cancelBulk(runId: number) {
-    await api.cancelRun(runId);
-  }
-
   async function loadSpotCheck() {
     const runId = bulk?.run?.id ?? null;
     const drawn = await api.spotCheck(codeId);
@@ -331,13 +306,6 @@ export default function ReviewPane({
   if (error && !data) return <p className="error">{error}</p>;
   if (!data) return <p className="muted">Loading review…</p>;
 
-  const a = data.agreement;
-  const anyRunning = run?.status === "running";
-  const findingMore = anyRunning && run?.scope_code_id === codeId;
-  const rescoring = anyRunning && run?.summary?.rescore_of != null && run.summary.code_id === codeId;
-  const findMoreCount = data.find_more_run_ids.length;
-  // Matches the backend's find-more refusal: a done current bulk run with no unanswered highlights.
-  const bulkDone = bulk?.state === "done" && (bulk.totals?.unanswered ?? 0) === 0;
   const liveBulk = run?.summary?.kind === "bulk" && run.summary.code_id === codeId ? run : null;
   const otherCodes = activeCodes.filter((c) => c.id !== codeId);
   const rowProps = {
@@ -368,94 +336,36 @@ export default function ReviewPane({
     />
   );
   const showBulkView = bulk !== null && (bulk.state === "done" || bulk.state === "interrupted" || bulk.state === "stale");
-  const corrections = bulk?.corrections;
   const facilitatorRows = data.facilitator.filter((r) => !justMarked.has(r.highlight_id));
   const family = codebook.codes.find((p) => p.id === codeId || p.children.some((c) => c.id === codeId));
+  const code = family && (family.id === codeId ? family : family.children.find((c) => c.id === codeId));
 
   return (
     <div className="review">
-      <header className="review-header">
-        <div>
-          <h2>{data.code.name}</h2>
-          <div className="review-meta">
-            <span>Threshold {data.code.threshold}</span>
-            <span title="Highlights with both a human and an AI judgment">
-              n={a.n} · match {formatPercent(a.percent_match)} · κ {formatNumber(a.kappa)}
-            </span>
-            <span>{data.sample_run_id === null ? "No sample run yet" : `Sample run #${data.sample_run_id}`}</span>
-            {findMoreCount > 0 && (
-              <span title={`Runs ${data.find_more_run_ids.join(", ")}`}>
-                {findMoreCount} find-more run{findMoreCount === 1 ? "" : "s"}
-              </span>
-            )}
-          </div>
-          <div className="find-more">
-            <button
-              onClick={() => findMore()}
-              disabled={startingFindMore || anyRunning || bulkDone}
-              title={
-                bulkDone
-                  ? "every highlight already has a Jev call"
-                  : anyRunning && !findingMore
-                    ? "Another run is running"
-                    : undefined
-              }
-            >
-              Find more for this code
-            </button>{" "}
-            <button
-              onClick={() => findMore(true)}
-              disabled={startingFindMore || anyRunning || data.sample_run_id === null}
-              title={
-                anyRunning && !rescoring
-                  ? "Another run is running"
-                  : "Ask Jev about this code again on the sample's highlights, under the current definition. Your verdicts stay."
-              }
-            >
-              Rerun sample for this code
-            </button>
-            {findingMore && run && (
-              <span className="muted">
-                {" "}
-                Finding more… {run.requests} requests
-                {run.summary?.codes?.[String(codeId)] && `, ${run.summary.codes[String(codeId)].positives} positives`}
-              </span>
-            )}
-            {rescoring && run && (
-              <span className="muted">
-                {" "}
-                Rerunning sample… {run.requests} requests
-              </span>
-            )}
-            {findMoreError && <p className="error">{findMoreError}</p>}
-          </div>
-          <BulkTaggingPanel
-            codeId={codeId}
-            state={bulk}
-            run={liveBulk ?? bulk?.run ?? null}
-            anyRunning={anyRunning}
-            onStart={startBulk}
-            onCancel={cancelBulk}
-            onResume={resumeBulk}
-          />
-          {corrections && corrections.count > 0 && (
-            <button
-              className={`corrections-flag${corrections.warn ? " warn" : ""}`}
-              onClick={() => setShowCorrections(true)}
-              title="Verdicts that overturned Jev's call; click to list them"
-            >
-              ⚑ {corrections.count} corrections since bulk run
-            </button>
-          )}
-          {bulkError && <p className="error">{bulkError}</p>}
-        </div>
-        <div className="session">
-          <span title="Highlights judged since this code was opened">{sessionCount} judged this session</span>
-          <button onClick={endSession} disabled={sessionCount === 0}>
-            Done reviewing
-          </button>
-        </div>
-      </header>
+      {code && overview && bulk ? (
+        <CodeHeader
+          code={code}
+          stage={stageOf(overview)}
+          overview={overview}
+          unlock={bulk.unlock}
+          sessionCount={sessionCount}
+          onCheckDrift={endSession}
+          onEdited={onEdited}
+          run={run}
+          bulkRun={liveBulk ?? bulk.run}
+          bulkState={bulk.state}
+          bulkUnanswered={bulk.totals?.unanswered ?? 0}
+          onStartRun={onStartRun}
+          onStartBulk={onStartBulk}
+          onResumeBulk={onResumeBulk}
+          onBulkChanged={bulkChanged}
+          onToggleCorrections={() => setShowCorrections((open) => !open)}
+          correctionsOpen={showCorrections}
+        />
+      ) : (
+        <h2>{data.code.name}</h2>
+      )}
+      {bulkError && <p className="error">{bulkError}</p>}
       {error && <p className="error">{error}</p>}
       {family && (
         <details

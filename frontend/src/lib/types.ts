@@ -382,6 +382,28 @@ export interface BulkUnlock {
   refined_at: string | null;
   agreement: Agreement;
   agreement_warning: boolean;
+  /** The verdict that last restarted the in-a-row count: the researcher's Yes / No and Jev's
+   * probability for it; null when nothing restarted it. */
+  streak_breaker: { highlight_id: number; human: boolean; ai_probability: number } | null;
+  /** The code's last name, definition or rules change; null when it has had none. */
+  changed_at: string | null;
+  change_kind: "revision" | "rules" | null;
+}
+
+/** One change in a code version: rules are `include` / `exclude`, newline-joined. `before` is
+ * null for a field set for the first time. */
+export interface CodeVersionChange {
+  field: string;
+  before: string | null;
+  after: string | null;
+}
+
+/** GET /codes/{id}/versions, oldest first. Version 1 is the import or creation. */
+export interface CodeVersion {
+  version: number;
+  at: string;
+  summary: string;
+  changes: CodeVersionChange[];
 }
 
 /** "running": the newest bulk run is running, even if it went stale. "done": the current bulk run

@@ -184,7 +184,6 @@ export default function App() {
   }, [refreshAll, refreshProposals, proposals]);
 
   const startSample = useCallback(() => startRun(), [startRun]);
-  const rescoreSample = useCallback((codeId: number) => startRun(codeId, true), [startRun]);
 
   // Stale code queries (after a rename or definition edit) don't reopen setup: the codebook and
   // highlight vectors are kept, and only Find more needs the refreshed query.
@@ -275,10 +274,11 @@ export default function App() {
             activeCodes={activeCodes}
             refreshKey={runsFinished}
             run={run}
-            onFindMore={startRun}
-            onRescoreSample={rescoreSample}
+            onStartRun={startRun}
             onStartBulk={startBulk}
             onResumeBulk={resumeBulk}
+            overview={bulkOverview?.[String(selected.id)]}
+            onEdited={refreshAll}
             onChanged={onJudgmentsChanged}
             onSessionEnd={onSessionEnd}
             proposals={proposals[selected.id]}

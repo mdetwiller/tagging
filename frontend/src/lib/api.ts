@@ -9,6 +9,7 @@ import type {
   CodeEdit,
   CodeOut,
   CodeRevision,
+  CodeVersion,
   Codebook,
   CodebookVersion,
   DriftResult,
@@ -95,6 +96,8 @@ export const api = {
   editCode: (id: number, changes: CodeEdit) =>
     request<CodeOut>(`/codes/${id}`, { method: "PATCH", body: JSON.stringify(changes) }),
   codeRevisions: (id: number) => request<CodeRevision[]>(`/codes/${id}/revisions`),
+  /** The code's versions, oldest first. */
+  codeVersions: (id: number) => request<CodeVersion[]>(`/codes/${id}/versions`),
   familyNote: (id: number) => request<FamilyNote>(`/codes/${id}/note`),
   /** `baseUpdatedAt` is the `updated_at` the text was based on; a newer note gives a 409. */
   saveFamilyNote: (id: number, text: string, baseUpdatedAt: string | null) =>
@@ -106,11 +109,19 @@ export const api = {
   embeddingStatus: () => request<EmbeddingStatus>("/embeddings/status"),
   embed: () => request<EmbedResult>("/embeddings", { method: "POST", body: JSON.stringify({ confirm: true }) }),
 
-  startRun: (codeId?: number, rescoreSample = false) =>
+  /** No code: an all-codes sample run. With a code: find more; `rescoreSample` reruns the code's
+   * current sample; `sample` draws a fresh one-code sample. */
+  startRun: (codeId?: number, rescoreSample = false, sample = false) =>
     request<RunStarted>("/runs", {
       method: "POST",
       body: JSON.stringify(
-        codeId === undefined ? {} : rescoreSample ? { code_id: codeId, rescore_sample: true } : { code_id: codeId }
+        codeId === undefined
+          ? {}
+          : rescoreSample
+            ? { code_id: codeId, rescore_sample: true }
+            : sample
+              ? { code_id: codeId, sample: true }
+              : { code_id: codeId }
       ),
     }),
   latestRun: () => request<RunStatus>("/runs/latest"),
