@@ -169,6 +169,8 @@ export interface Row {
   starred: boolean;
   /** Marked as a facilitator turn, for every code. */
   facilitator: boolean;
+  /** The verdict is a Yes marked as an edge case: weak but in. Never true with `starred`. */
+  edge_case: boolean;
   other_codes: OtherCodeFinal[];
 }
 
@@ -196,6 +198,8 @@ export interface JudgmentRequest {
   code_id: number;
   highlight_ids: number[];
   applied: boolean;
+  /** Only with `applied: true`: marks the Yes as an edge case (clears a star); a plain Yes clears the mark. */
+  edge_case?: boolean;
 }
 
 export interface HighlightStatusResult {

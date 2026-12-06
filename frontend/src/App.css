@@ -820,3 +820,182 @@ button.link:disabled {
   gap: 6px;
   margin: 6px 0;
 }
+
+/* Verdict control: ☆ · Yes · Edge case · No · F (colours from plan/ux-redesign/prototype.html) */
+.verdict-control {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.verdict-control.vc-small {
+  gap: 5px;
+}
+
+.vc-btn {
+  background: #fff;
+  color: #333;
+  border: 1.5px solid #bbb;
+  border-radius: 8px;
+  padding: 9px 22px;
+  font-size: 15px;
+}
+
+.vc-btn.vc-star,
+.vc-btn.vc-fac {
+  border: 1px solid #ddd;
+  padding: 8px 11px;
+  color: #888;
+}
+
+.vc-small .vc-btn {
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: #333;
+}
+
+.vc-btn.vc-star.on {
+  color: #c99a00;
+  border-color: #e6cf7a;
+}
+
+.vc-btn.vc-yes.on {
+  background: #2d6a3c;
+  border-color: #2d6a3c;
+  color: #fff;
+}
+
+.vc-btn.vc-edge.on {
+  background: #a87400;
+  border-color: #a87400;
+  color: #fff;
+}
+
+.vc-btn.vc-no.on {
+  background: #8a3030;
+  border-color: #8a3030;
+  color: #fff;
+}
+
+.vc-btn.vc-fac.on {
+  background: #666;
+  border-color: #666;
+  color: #fff;
+}
+
+.vc-btn:disabled {
+  opacity: 0.6;
+}
+
+/* Clamped text */
+.clamp-body {
+  white-space: pre-wrap;
+}
+
+.clamp:not(.open) .clamp-body {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.clamp.cut .clamp-body {
+  cursor: pointer;
+}
+
+.clamp-toggle {
+  border: none;
+  background: none;
+  padding: 0;
+  margin-top: 2px;
+  font-size: 11px;
+  color: #2f5d8a;
+}
+
+/* Code status: dot, unlock dots, count pill */
+.status-dot {
+  display: inline-block;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.sd-reviewing {
+  background: #b5b5b0;
+}
+
+.sd-ready {
+  background: #3d7fd6;
+}
+
+.sd-tagged {
+  background: #3f9a59;
+}
+
+.sd-out_of_date {
+  background: #e0b020;
+}
+
+.status-check {
+  flex: none;
+  width: 9px;
+  color: #3f9a59;
+  font-size: 12px;
+}
+
+.unlock-dots {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  justify-content: center;
+  width: 40px;
+}
+
+.unlock-dots i {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1px solid #c4c4be;
+}
+
+.unlock-dots i.f {
+  background: #8d8d88;
+  border-color: #8d8d88;
+}
+
+.unlock-dots.ready i {
+  background: #3d7fd6;
+  border-color: #3d7fd6;
+}
+
+.count-pill {
+  flex: none;
+  min-width: 40px;
+  padding: 1px 7px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  background: #e3f0e6;
+  color: #2d6a3c;
+}
+
+.cp-reviewing {
+  background: #ececea;
+  color: #666;
+}
+
+.cp-ready {
+  background: #e2ecfa;
+  color: #2a5ea8;
+}
+
+.cp-out_of_date {
+  background: #faf0cf;
+  color: #8a6a00;
+}
