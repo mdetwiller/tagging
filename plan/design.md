@@ -88,11 +88,16 @@ each code's tagging prompt improves from those judgments.
   Cohen's kappa over highlights with both judgments.
 - A review session ends on "Done reviewing", or on leaving the code's view after at least 5
   new judgments. (Milestone 2 hangs the drift check on this.)
+  *Superseded by plan/ux-redesign/design.md §5–8b: there is no "Done reviewing" and leaving a code never drafts. A drift proposal is drafted
+  only when "Check for drift" is clicked (code header, the deck's pause card or its end card);
+  the session is a per-code set of judged highlight ids that only "Check for drift" clears.*
 - Codebook versions (table `codebook_version`, never deleted): a named snapshot of the current
   codebook's codes (name, definition, threshold, parent, status) and rules. Restore shows the
   changes first, saves the current state as a `before_restore` version, then writes each
   changed field as a `code_revision` (rules as `code_rules` with source `restore`) and retires
   codes added since. Judgments are untouched; a renamed or redefined code's query goes stale.
+  *Superseded by plan/ux-redesign/design.md §5–8b: a renamed or redefined code's query is now re-embedded automatically after the change
+  (`embeddings.reembed_after_change`); it stays stale only when that re-embed fails.*
   "+ code" and "+ child" add codes (`code_revision` field `created`).
 - Highlight marks (table `highlight_mark`, append-only; the newest row per kind, highlight and
   code is current):
@@ -289,6 +294,8 @@ defined in `GLOSSARY.md`.
   random highlights above the threshold and 10 within 0.15 below it (both in config). Spot-check
   ✓ and ✗ are ordinary verdicts: they override Jev, count toward agreement, and a ✗ can lead to
   a drift proposal at session end as usual.
+  *Superseded by plan/ux-redesign/design.md §5–8b: the Bulk view is gone. A done bulk run shows the Tagged page: a banded spot-check
+  (`bulk.spot_check_bands`) plus a below-threshold group, a checklist and "Mark complete".*
 - **Find more is disabled** while a code's bulk results are current ("every highlight already
   has a Jev call"), and comes back when they go stale. "Rerun sample for this code" stays.
 
@@ -319,6 +326,8 @@ defined in `GLOSSARY.md`.
 - The flag only informs: it doesn't reopen a complete code or start a drift draft. Pressing
   "Done reviewing" in that code's review sends the corrections to drift as disagreements as
   usual.
+  *Superseded by plan/ux-redesign/design.md §5–8b: there is no "Done reviewing"; corrections reach drift when "Check for drift" is
+  clicked. They show in the Tagged page header and in the sidebar's corrections tray.*
 - **Dismiss** writes a `flag_dismissed` row to `code_completion`.
 
 ### Export
@@ -331,6 +340,7 @@ defined in `GLOSSARY.md`.
   - `review_counts` over non-facilitator highlights: `human_applied`, `human_not_applied`,
     `ai_applied` (final yes from Jev with no verdict), `ai_not_applied`, `unanswered`,
     `corrections_since_bulk`. The Bulk view shows the same counts.
+    *Superseded by plan/ux-redesign/design.md §5–8b: the Bulk view is gone; the Tagged page and code list show these counts.*
 
 ### Deviations from this section
 
@@ -340,6 +350,7 @@ Decisions taken during the build:
 - A done bulk run with failed or missing answers is done, not interrupted: it shows "{n}
   unanswered" in the Bulk view and the review header, can still be resumed, and can be marked
   complete. Interrupted means cancelled or failed only. (This reverses an earlier build decision.)
+  *Superseded by plan/ux-redesign/design.md §5–8b: the gaps now show in the code header of the Tagged page; there is no Bulk view.*
 - Marking complete records the run's gaps in the completion's `spot_check` JSON:
   `{shown, judged, agreed, unanswered}`, or `{unanswered}` without a spot-check. The export's
   `completed.spot_check` carries it.
@@ -361,6 +372,7 @@ Decisions taken during the build:
 - Resume reuses the same run row and recounts positives at the current threshold.
 - Clicking the corrections flag opens a Corrections list in the Bulk view
   (`GET /codes/{id}/bulk/corrections`), not a filter of the review.
+  *Superseded by plan/ux-redesign/design.md §5–8b: the list opens inside the Tagged page's header ("⚑ N corrections ▾").*
 - `unlock` returns `refined_at`.
 - A sample run is refused when every active code is complete.
 - While out of date, the state still returns the old run and its totals.
