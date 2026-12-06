@@ -324,10 +324,13 @@ def bulk_highlights(db_t: Session, db_c: Session, code_id: int, page: int) -> di
 
 
 def spot_check(db_t: Session, db_c: Session, code_id: int, rng: random.Random) -> dict:
-    """{above, below}: up to `bulk.spot_check_above` random highlights the current bulk run
-    called at or above the threshold, and up to `bulk.spot_check_below` it called within
-    `bulk.spot_check_band` below it, leaving out facilitator turns and highlights with a verdict.
-    Each is placed by the bulk run's own call. Rows are shaped like review() rows."""
+    """{bands: [{center, rows}], below_threshold}: for each `bulk.spot_check_bands` center, high to
+    low, up to `bulk.spot_check_per_band` random highlights the current bulk run called within
+    [center - halfwidth, center + halfwidth) (the top band also takes 1.0), and up to
+    `bulk.spot_check_below_threshold` it called below the threshold, leaving out facilitator turns
+    and highlights with a verdict. A band wholly below the threshold is left out; one straddling it
+    keeps only calls at or above it; one with no candidates has no rows. Candidates are sorted
+    before sampling, so the same seed gives the same draw. Rows are shaped like review() rows."""
     code = _code(db_t, code_id)
     cfg = get_config().bulk
     run = search_run.current_bulk_run(db_t, code_id)
@@ -345,15 +348,28 @@ def spot_check(db_t: Session, db_c: Session, code_id: int, rng: random.Random) -
     open_calls = {
         hid: p
         for hid, (_, p) in calls.items()
-        if hid not in facilitator_at and latest.get((code_id, hid), Latest()).human is None
+        if p is not None and hid not in facilitator_at and latest.get((code_id, hid), Latest()).human is None
     }
-    above = sorted(h for h, p in open_calls.items() if p >= code.threshold)
-    below = sorted(h for h, p in open_calls.items() if code.threshold - cfg.spot_check_band <= p < code.threshold)
-    above = rng.sample(above, min(cfg.spot_check_above, len(above)))
-    below = rng.sample(below, min(cfg.spot_check_below, len(below)))
-    picked = above + below
+    top = max(cfg.spot_check_bands, default=None)
+    bands: list[tuple[float, list[int]]] = []
+    for center in cfg.spot_check_bands:
+        lo = round(center - cfg.spot_check_band_halfwidth, 6)
+        hi = round(center + cfg.spot_check_band_halfwidth, 6)
+        if hi <= code.threshold:
+            continue
+        pool = sorted(
+            h for h, p in open_calls.items()
+            if max(lo, code.threshold) <= p and (p < hi or (center == top and p == hi))
+        )
+        bands.append((center, rng.sample(pool, min(cfg.spot_check_per_band, len(pool)))))
+    below = sorted(h for h, p in open_calls.items() if p < code.threshold)
+    below = rng.sample(below, min(cfg.spot_check_below_threshold, len(below)))
+    picked = [h for _, ids in bands for h in ids] + below
     row = row_builder(db_t, db_c, code, latest, picked, {h: "bulk" for h in picked}, facilitator_at)
-    return {"above": [row(h) for h in above], "below": [row(h) for h in below]}
+    return {
+        "bands": [{"center": center, "rows": [row(h) for h in ids]} for center, ids in bands],
+        "below_threshold": [row(h) for h in below],
+    }
 
 
 def bulk_corrections(db_t: Session, db_c: Session, code_id: int) -> dict:

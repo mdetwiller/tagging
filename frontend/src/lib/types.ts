@@ -445,11 +445,20 @@ export interface BulkHighlightsPage {
   rows: Row[];
 }
 
-/** GET /codes/{id}/bulk/spot_check: random unjudged highlights from the current bulk run, at or
- * above the threshold and just below it. Rows carry `source: "bulk"`. */
+/** One Jev-score band of a spot-check: highlights the bulk run called within the band around
+ * `center`, at or above the threshold. `rows` is empty when the band has no candidates. */
+export interface SpotCheckBand {
+  center: number;
+  rows: Row[];
+}
+
+/** GET /codes/{id}/bulk/spot_check: random unjudged highlights from the current bulk run, per
+ * score band (high to low; bands wholly below the threshold are left out) and below the
+ * threshold. The draw is seeded by the bulk run, so a refetch returns the same rows. Rows carry
+ * `source: "bulk"`. */
 export interface SpotCheck {
-  above: Row[];
-  below: Row[];
+  bands: SpotCheckBand[];
+  below_threshold: Row[];
 }
 
 /** Recorded on completion: `unanswered` is the bulk run's gaps; the other fields are there only

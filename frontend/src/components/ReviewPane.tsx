@@ -4,7 +4,7 @@ import type { BulkState, Codebook, CodeOut, Proposal, ReviewData, Row, RowSource
 import BulkBar from "./BulkBar";
 import BulkTaggingPanel from "./BulkTaggingPanel";
 import BulkTaggingView, { type RenderRows } from "./BulkTaggingView";
-import { patchJudged } from "../lib/rows";
+import { mapSpotRows, patchJudged } from "../lib/rows";
 import FamilyNote from "./FamilyNote";
 import ProposalPanel, { type DriftState } from "./ProposalPanel";
 
@@ -215,12 +215,7 @@ export default function ReviewPane({
         setSessionJudged((prev) => new Set([...prev, ...judged.highlightIds]));
       }
       if (judged) {
-        setSpotCheck((prev) =>
-          prev && {
-            above: patchJudged(prev.above, judged, codeId),
-            below: patchJudged(prev.below, judged, codeId),
-          }
-        );
+        setSpotCheck((prev) => prev && mapSpotRows(prev, (rows) => patchJudged(rows, judged, codeId)));
       }
       await Promise.all([fetchReview(), fetchBulk()]);
       onChanged();
@@ -358,7 +353,7 @@ export default function ReviewPane({
     onUnstarred: async (highlightId: number) => {
       const unstar = (rows: Row[]) =>
         rows.map((r) => (r.highlight_id === highlightId ? { ...r, starred: false } : r));
-      setSpotCheck((prev) => prev && { above: unstar(prev.above), below: unstar(prev.below) });
+      setSpotCheck((prev) => prev && mapSpotRows(prev, unstar));
       await afterChange(null);
     },
     onFacilitator: markFacilitator,

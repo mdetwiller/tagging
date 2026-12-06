@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_cortico_db, get_tagging_db
 from ..schemas import CompleteRequest
-from ..services import bulk_state, completion
+from ..services import bulk_state, completion, search_run
 from ..services.codebook_edit import CodeNotFound
 from ..services.completion import CompletionConflict
 
@@ -67,7 +67,8 @@ def spot_check(
     db_c: Session = Depends(get_cortico_db),
 ) -> dict:
     try:
-        return bulk_state.spot_check(db, db_c, code_id, random.Random())
+        run = search_run.current_bulk_run(db, code_id)
+        return bulk_state.spot_check(db, db_c, code_id, random.Random(run.id if run is not None else 0))
     except CodeNotFound as exc:
         raise _code_404(code_id) from exc
 

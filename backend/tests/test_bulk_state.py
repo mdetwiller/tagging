@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -9,7 +10,7 @@ from sqlalchemy import select
 from app.config import get_config
 from app.db import CorticoSession, TaggingSession
 from app.main import app
-from app.models import CodeCompletion, CodeRules, Coding, SearchRun
+from app.models import Code, CodeCompletion, CodeRules, Coding, SearchRun
 from app.models_cortico import Highlight
 from app.schemas import CodeEdit
 from app.services import bulk_state, completion, judgments, search_run
@@ -505,3 +506,100 @@ def test_overview_warns_at_five(db, db_c, codes, highlights):  # noqa: F811
     db.expire_all()
     entry = bulk_state.overview(db, db_c)[str(a)]
     assert (entry["corrections"], entry["warn"]) == (5, True)
+
+
+# Spot-check by score band
+
+
+def _band_ids(picked: dict) -> dict[float, set[int]]:
+    return {b["center"]: {r["highlight_id"] for r in b["rows"]} for b in picked["bands"]}
+
+
+def _set_threshold(db, code_id: int, threshold: float) -> None:
+    db.get(Code, code_id).threshold = threshold
+    db.commit()
+
+
+def test_bands_draw_by_score(client, db, db_c, codes, highlights, monkeypatch):  # noqa: F811
+    a = codes["A"]
+    ps = [0.90, 0.92, 0.93, 0.95, 0.97, 0.99, 1.0, 0.89, 0.85, 0.80]
+    _bulk_with(db, a, highlights, ps, total=10, answered=10)
+    hid = [h for h, _ in highlights]
+    picked = bulk_state.spot_check(db, db_c, a, random.Random(1))
+    assert [b["center"] for b in picked["bands"]] == [0.95, 0.85, 0.75, 0.65, 0.55]
+    top = picked["bands"][0]["rows"]
+    assert len(top) == 5 and {r["highlight_id"] for r in top} <= set(hid[:7])
+    assert all(0.90 <= r["ai_probability"] <= 1.0 for r in top)
+    assert {"highlight_id", "text", "ai_probability", "human"} <= set(top[0])
+    assert _band_ids(picked)[0.85] == set(hid[7:10])
+    # The top band includes 1.0; a larger size takes every candidate.
+    monkeypatch.setattr(get_config().bulk, "spot_check_per_band", 10)
+    assert _band_ids(bulk_state.spot_check(db, db_c, a, random.Random(1)))[0.95] == set(hid[:7])
+    # The route, and an unknown code.
+    res = client.get(f"/codes/{a}/bulk/spot_check")
+    assert res.status_code == 200
+    assert _band_ids(res.json())[0.95] == set(hid[:7])
+    assert client.get("/codes/999999/bulk/spot_check").status_code == 404
+
+
+def test_bands_under_threshold_omitted(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    _set_threshold(db, a, 0.7)
+    ps = [0.78, 0.72, 0.70, 0.69, 0.66, 0.60, 0.56]
+    _bulk_with(db, a, highlights, ps, total=7, answered=7)
+    hid = [h for h, _ in highlights]
+    picked = bulk_state.spot_check(db, db_c, a, random.Random(0))
+    assert [b["center"] for b in picked["bands"]] == [0.95, 0.85, 0.75]
+    assert _band_ids(picked)[0.75] == set(hid[:3])
+
+
+def test_empty_band_returned_empty(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    _bulk_with(db, a, highlights, [0.95, 0.75, 0.3], total=3, answered=3)
+    picked = bulk_state.spot_check(db, db_c, a, random.Random(0))
+    bands = {b["center"]: b["rows"] for b in picked["bands"]}
+    assert bands[0.85] == [] and bands[0.65] == [] and bands[0.55] == []
+    assert len(bands[0.95]) == 1 and len(bands[0.75]) == 1
+
+
+def test_below_threshold_group(db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    ps = [0.9, 0.6, 0.49, 0.45, 0.3, 0.2, 0.1, 0.05, 0.0]
+    _bulk_with(db, a, highlights, ps, total=9, answered=9)
+    hid = [h for h, _ in highlights]
+    below = bulk_state.spot_check(db, db_c, a, random.Random(0))["below_threshold"]
+    assert len(below) == 5 and {r["highlight_id"] for r in below} <= set(hid[2:9])
+    assert all(r["ai_probability"] < 0.5 for r in below)
+
+
+def test_same_seed_same_draw(client, db, db_c, codes, highlights):  # noqa: F811
+    a = codes["A"]
+    ps = [0.91 + 0.004 * i for i in range(10)] + [0.1 + 0.03 * i for i in range(10)]
+    run_id = _bulk_with(db, a, highlights, ps, total=20, answered=20)
+
+    def ids(picked: dict) -> list[int]:
+        rows = [r for b in picked["bands"] for r in b["rows"]] + picked["below_threshold"]
+        return [r["highlight_id"] for r in rows]
+
+    first = ids(bulk_state.spot_check(db, db_c, a, random.Random(run_id)))
+    assert len(first) == 10
+    assert first == ids(bulk_state.spot_check(db, db_c, a, random.Random(run_id)))
+    assert ids(client.get(f"/codes/{a}/bulk/spot_check").json()) == first
+    assert ids(client.get(f"/codes/{a}/bulk/spot_check").json()) == first
+
+
+def test_judged_and_facilitator_left_out(db, db_c, codes, highlights, facilitator):  # noqa: F811
+    a, b = codes["A"], codes["B"]
+    _bulk_with(db, a, highlights, [0.95, 0.95, 0.95, 0.95, 0.4, 0.4], total=6, answered=6)
+    _human(db, a, highlights[0], True, minutes_ago=10)
+    _human(db, a, highlights[4], False, minutes_ago=10)
+    facilitator([highlights[1][0]])
+    # Another code's AI row, and a non-bulk AI row for A, are not spot-check candidates.
+    _ai(db, b, highlights[8], 0.95, None)
+    _ai(db, a, highlights[9], 0.95, None)
+    picked = bulk_state.spot_check(db, db_c, a, random.Random(0))
+    assert _band_ids(picked)[0.95] == {highlights[2][0], highlights[3][0]}
+    assert {r["highlight_id"] for r in picked["below_threshold"]} == {highlights[5][0]}
+    # With no current bulk run there is nothing to check.
+    empty = bulk_state.spot_check(db, db_c, b, random.Random(0))
+    assert all(band["rows"] == [] for band in empty["bands"]) and empty["below_threshold"] == []

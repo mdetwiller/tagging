@@ -57,8 +57,9 @@ bulk:  # bulk tagging: one code asked about every highlight
   judgments_after_refinement: 5  # distinct highlights judged after the latest refinement to unlock
   clean_streak: 5  # most recent verdicts matching Jev's call, since the last change, to unlock
   agreement_warn_below: 0.75  # percent match (0-1) on post-refinement judgments; warns, never blocks
-  spot_check_above: 10  # spot-check: random highlights at or above the threshold
-  spot_check_below: 10  # spot-check: random highlights within spot_check_band below the threshold
-  spot_check_band: 0.15
+  spot_check_bands: [0.95, 0.85, 0.75, 0.65, 0.55]  # spot-check: Jev-score band centers, high to low
+  spot_check_per_band: 5  # random unjudged highlights per band
+  spot_check_band_halfwidth: 0.05  # a band covers [center - halfwidth, center + halfwidth)
+  spot_check_below_threshold: 5  # random unjudged highlights the bulk run called below the threshold
   correction_warn_at: 5  # corrections on a bulk-tagged code before the flag turns to a warning
   page_size: 50  # highlights per page in the Bulk view

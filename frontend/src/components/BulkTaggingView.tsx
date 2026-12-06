@@ -76,7 +76,7 @@ export default function BulkTaggingView({
   }, [codeId, showCorrections, bulk]);
 
   const correctionRows = showCorrections ? (corrections ?? []) : [];
-  const spotRows = spotCheck ? [...spotCheck.above, ...spotCheck.below] : [];
+  const spotRows = spotCheck ? [...spotCheck.bands.flatMap((b) => b.rows), ...spotCheck.below_threshold] : [];
   // A spot-checked highlight shows only in the spot-check, so no row's DOM id repeats.
   const spotIds = new Set(spotRows.map((r) => r.highlight_id));
   const aboveRows = stale ? [] : (above?.rows ?? []).filter((r) => !spotIds.has(r.highlight_id));
