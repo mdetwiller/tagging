@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errorDetail } from "../lib/api";
 import type { CodeOut, HistoryVerdict, Row } from "../lib/types";
 import { isVerdict, planAction, verdictOf, type Verdict, type VerdictAction } from "../lib/verdict";
@@ -106,16 +106,21 @@ export default function ReviewDeck({
   const [trail, setTrail] = useState<number[]>([]);
   const [advanced, setAdvanced] = useState(0);
   const [pausing, setPausing] = useState(false);
-  // The card sliding out after Next, and the incoming card's start state.
-  const [outgoing, setOutgoing] = useState<Row | null>(null);
+  // The card sliding out after Next (a new object per Next, so each restarts the slide), and the
+  // incoming card's start state.
+  const [outgoing, setOutgoing] = useState<{ id: number } | null>(null);
   const [entering, setEntering] = useState(false);
   // Every deck row seen, newest version, so a card that leaves the deck (marked as a facilitator
   // turn) stays on screen while it is current.
   const [known, setKnown] = useState<Map<number, Row>>(() => new Map(deck.map((r) => [r.highlight_id, r])));
   const [seenDeck, setSeenDeck] = useState(deck);
   const [picking, setPicking] = useState(false);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Each highlight's actions (buttons, keys, chips) run one after another, so input is never
+  // dropped and never races another action on the same card.
+  const chains = useRef(new Map<number, Promise<void>>());
+  // Highlights with a verdict in flight: Next counts them as judged (no re-queue, the pause counts).
+  const verdictsInFlight = useRef(new Map<number, number>());
+  const [error, setError] = useState<{ id: number; message: string } | null>(null);
   const [history, setHistory] = useState<Map<number, HistoryVerdict[]>>(new Map());
   const [belowOpen, setBelowOpen] = useState(false);
   const [findBusy, setFindBusy] = useState(false);
@@ -135,9 +140,16 @@ export default function ReviewDeck({
     if (fresh.length > 0) setOrder([...order, ...fresh]);
   }
 
+  // The newest rows for actions that run after a wait in their highlight's chain.
+  const knownRef = useRef(known);
+  useLayoutEffect(() => {
+    knownRef.current = known;
+  });
+
   const deckIds = new Set(deck.map((r) => r.highlight_id));
   const inDeck = (id: number) => deckIds.has(id) && known.get(id)?.facilitator !== true;
-  const isJudged = (id: number) => (known.get(id)?.human ?? null) !== null;
+  const verdictInFlight = (id: number) => (verdictsInFlight.current.get(id) ?? 0) > 0;
+  const isJudged = (id: number) => (known.get(id)?.human ?? null) !== null || verdictInFlight(id);
   const unjudged = deck.filter((r) => r.human === null && !r.facilitator);
   const judgedRows = deck.filter((r) => r.human !== null && !r.facilitator);
   const atEnd = pos >= order.length;
@@ -146,7 +158,7 @@ export default function ReviewDeck({
   const showCard = !pausing && current !== undefined;
 
   function bringToFront(id: number) {
-    if (outgoing) return;
+    setOutgoing(null);
     setPausing(false);
     setPicking(false);
     setError(null);
@@ -204,14 +216,20 @@ export default function ReviewDeck({
   }, [currentId, loadHistory]);
 
   function changed(row: Row, action: VerdictAction | null) {
+    knownRef.current = new Map(knownRef.current).set(row.highlight_id, row);
     setKnown((prev) => new Map(prev).set(row.highlight_id, row));
     onRowChanged(row, action);
     if (action !== null && isVerdict(action, row)) loadHistory(row.highlight_id);
   }
 
   function next() {
-    if (outgoing || pausing || currentId === null || !current) return;
-    const carried = current.human !== null;
+    if (pausing) {
+      setPausing(false);
+      return;
+    }
+    if (currentId === null || !current) return;
+    // A verdict still in flight counts: the request finishes in the background and patches its row.
+    const carried = isJudged(currentId);
     let queue = order;
     // A skipped card goes to the back of the deck, once per pass.
     if (!carried && inDeck(currentId) && !order.slice(pos + 1).includes(currentId)) queue = [...queue, currentId];
@@ -220,24 +238,25 @@ export default function ReviewDeck({
     while (p < queue.length && skip(p)) p++;
     if (p >= queue.length) {
       const later = new Set(queue.slice(p));
-      const missed = unjudged.map((r) => r.highlight_id).filter((id) => id !== currentId && !later.has(id));
+      const missed = unjudged
+        .map((r) => r.highlight_id)
+        .filter((id) => id !== currentId && !later.has(id) && !verdictInFlight(id));
       if (missed.length > 0) queue = [...queue, ...missed];
     }
     if (queue !== order) setOrder(queue);
     setTrail([...trail, pos]);
     setPos(p);
     setPicking(false);
-    setError(null);
     if (carried) {
       const n = advanced + 1;
       setAdvanced(n);
       if (n % PAUSE_EVERY === 0) setPausing(true);
     }
-    setOutgoing(current);
+    setOutgoing({ id: currentId });
   }
 
   function back() {
-    if (outgoing) return;
+    setOutgoing(null);
     if (trail.length === 0) {
       setPausing(false);
       return;
@@ -246,42 +265,67 @@ export default function ReviewDeck({
     setTrail(trail.slice(0, -1));
     setPausing(false);
     setPicking(false);
-    setError(null);
     setEntering(true);
   }
 
-  async function act(action: VerdictAction) {
-    if (!current || pending || outgoing) return;
-    const plan = planAction(current, codeId, action);
-    if (!plan) return;
-    setPending(true);
-    setError(null);
-    try {
-      await plan.send();
-      changed(plan.next, action);
-    } catch (err) {
-      setError(errorDetail(err));
-    } finally {
-      setPending(false);
-    }
+  /** Runs `work` after every earlier action on this highlight has settled. */
+  function enqueue(id: number, work: () => Promise<void>, verdict: boolean) {
+    const bump = (m: Map<number, number>, by: number) => {
+      const n = (m.get(id) ?? 0) + by;
+      const next = new Map(m);
+      if (n > 0) next.set(id, n);
+      else next.delete(id);
+      return next;
+    };
+    if (verdict) verdictsInFlight.current = bump(verdictsInFlight.current, 1);
+    const run = (chains.current.get(id) ?? Promise.resolve())
+      .then(work)
+      .catch((err) => setError({ id, message: errorDetail(err) }))
+      .finally(() => {
+        if (verdict) verdictsInFlight.current = bump(verdictsInFlight.current, -1);
+        if (chains.current.get(id) === run) chains.current.delete(id);
+      });
+    chains.current.set(id, run);
   }
 
-  async function judgeOther(row: Row, other: { code_id: number; name: string }, applied: boolean) {
-    setPending(true);
+  /** A verdict control action (button or key) on a deck card, planned from the row as it stands
+   * when its turn comes. */
+  function act(id: number, action: VerdictAction) {
+    const queued = knownRef.current.get(id);
+    if (!queued) return;
     setError(null);
-    try {
-      await api.judge({ code_id: other.code_id, highlight_ids: [row.highlight_id], applied });
-      const has = row.other_codes.some((c) => c.code_id === other.code_id);
-      const others = has
-        ? row.other_codes.map((c) => (c.code_id === other.code_id ? { ...c, final: applied } : c))
-        : [...row.other_codes, { code_id: other.code_id, name: other.name, final: applied }];
-      setPicking(false);
-      changed({ ...row, other_codes: others }, null);
-    } catch (err) {
-      setError(errorDetail(err));
-    } finally {
-      setPending(false);
-    }
+    const verdict = action !== "facilitator" && (action !== "star" || !queued.starred);
+    enqueue(
+      id,
+      async () => {
+        const row = knownRef.current.get(id);
+        const plan = row && planAction(row, codeId, action);
+        if (!plan) return;
+        await plan.send();
+        changed(plan.next, action);
+      },
+      verdict
+    );
+  }
+
+  /** A chip: Yes or No for another code. */
+  function judgeOther(id: number, other: { code_id: number; name: string }, applied: boolean) {
+    setError(null);
+    setPicking(false);
+    enqueue(
+      id,
+      async () => {
+        await api.judge({ code_id: other.code_id, highlight_ids: [id], applied });
+        const row = knownRef.current.get(id);
+        if (!row) return;
+        const has = row.other_codes.some((c) => c.code_id === other.code_id);
+        const others = has
+          ? row.other_codes.map((c) => (c.code_id === other.code_id ? { ...c, final: applied } : c))
+          : [...row.other_codes, { code_id: other.code_id, name: other.name, final: applied }];
+        changed({ ...row, other_codes: others }, null);
+      },
+      false
+    );
   }
 
   async function findMore() {
@@ -296,9 +340,9 @@ export default function ReviewDeck({
     }
   }
 
-  // Read through a ref, so one listener always sees this render's state.
+  // Read through a ref, updated at commit, so the listener always sees the latest render's state.
   const keyHandler = useRef<(e: KeyboardEvent) => void>(() => {});
-  useEffect(() => {
+  useLayoutEffect(() => {
     keyHandler.current = (e: KeyboardEvent) => {
       if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || isEditable(e.target)) return;
       if (e.key === "ArrowRight") {
@@ -309,9 +353,9 @@ export default function ReviewDeck({
         back();
       } else {
         const action = KEY_ACTIONS[e.key.toLowerCase()];
-        if (action && showCard) {
+        if (action && showCard && currentId !== null) {
           e.preventDefault();
-          act(action);
+          act(currentId, action);
         }
       }
     };
@@ -361,8 +405,8 @@ export default function ReviewDeck({
               {c.name}
               <button
                 type="button"
-                onClick={() => judgeOther(row, c, false)}
-                disabled={pending || sliding}
+                onClick={() => judgeOther(row.highlight_id, c, false)}
+                disabled={sliding}
                 aria-label={`Remove ${c.name}`}
                 title="Remove this code"
               >
@@ -374,10 +418,9 @@ export default function ReviewDeck({
             <select
               className="deck-addcode"
               value=""
-              disabled={pending}
               onChange={(e) => {
                 const picked = pickable.find((c) => c.id === Number(e.target.value));
-                if (picked) judgeOther(row, { code_id: picked.id, name: picked.name }, true);
+                if (picked) judgeOther(row.highlight_id, { code_id: picked.id, name: picked.name }, true);
               }}
               onBlur={() => setPicking(false)}
               autoFocus
@@ -391,24 +434,31 @@ export default function ReviewDeck({
               ))}
             </select>
           ) : (
-            <button type="button" className="deck-addcode" onClick={() => setPicking(true)} disabled={pending || sliding}>
+            <button type="button" className="deck-addcode" onClick={() => setPicking(true)} disabled={sliding}>
               + add code
             </button>
           )}
         </div>
         <div className="deck-verdicts">
-          <VerdictControl row={row} codeId={codeId} size="large" pending={pending || sliding} onChanged={changed} />
+          <VerdictControl
+            row={row}
+            codeId={codeId}
+            size="large"
+            onChanged={changed}
+            onAction={sliding ? () => {} : (action) => act(row.highlight_id, action)}
+          />
           <span className="deck-jev">{verdict ? jevLine(row, threshold) : "Jev’s score shows after your verdict"}</span>
         </div>
         {past && past.length > 1 && <div className="deck-history">{historyLine(past)}</div>}
-        {error && !sliding && <p className="error">{error}</p>}
+        {error?.id === row.highlight_id && !sliding && <p className="error">{error.message}</p>}
       </div>
     );
   }
 
   let slot;
-  if (outgoing) {
-    slot = renderCard(outgoing, " out");
+  const outgoingRow = outgoing ? known.get(outgoing.id) : undefined;
+  if (outgoingRow) {
+    slot = renderCard(outgoingRow, " out");
   } else if (pausing) {
     slot = (
       <div className="deck-card deck-pause">
@@ -452,12 +502,17 @@ export default function ReviewDeck({
           <div className="deck-meta muted">
             {unjudged.length > 0 ? `${unjudged.length} of ${deck.length} left` : `All ${deck.length} judged`}
           </div>
+          {error && error.id !== (outgoingRow ? null : currentId) && (
+            <p className="error">
+              Could not save #{error.id}: {error.message}
+            </p>
+          )}
           {slot}
           <div className="deck-nav">
             <button type="button" className="btn-quiet" onClick={back} disabled={trail.length === 0 && !pausing}>
               ← Back
             </button>
-            <button type="button" className="deck-next" onClick={next} disabled={!showCard || outgoing !== null}>
+            <button type="button" className="deck-next" onClick={next} disabled={!showCard && !pausing}>
               Next →
             </button>
           </div>

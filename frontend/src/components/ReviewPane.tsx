@@ -161,12 +161,20 @@ export default function ReviewPane({
 
   // Only the newest review request may set data, so a slow older response can't overwrite it.
   const requestRef = useRef(0);
+  // Deck rows patched after a saved change, numbered. A review fetched before a patch's change
+  // was saved still holds the older row, so the patch is laid over it until a fetch started
+  // after the patch returns.
+  const patchSeq = useRef(0);
+  const patches = useRef(new Map<number, { row: Row; seq: number }>());
   const fetchReview = useCallback(() => {
     const request = ++requestRef.current;
+    const startedAt = patchSeq.current;
     return api.review(codeId).then(
       (d) => {
         if (request !== requestRef.current) return;
-        setData(d);
+        for (const [id, p] of patches.current) if (p.seq <= startedAt) patches.current.delete(id);
+        const overlay = (rows: Row[]) => rows.map((r) => patches.current.get(r.highlight_id)?.row ?? r);
+        setData({ ...d, deck: overlay(d.deck), deck_below: overlay(d.deck_below) });
         setError(null);
         const shown = new Set([...d.found, ...d.below_threshold, ...d.random].map((r) => r.highlight_id));
         for (const id of bulkShownRef.current) shown.add(id);
@@ -228,6 +236,7 @@ export default function ReviewPane({
    * refetch in the background for the unlock, the code list and the other sections. */
   const rowChanged = useCallback(
     (row: Row, action: VerdictAction | null) => {
+      patches.current.set(row.highlight_id, { row, seq: ++patchSeq.current });
       const patch = (rows: Row[]) => rows.map((r) => (r.highlight_id === row.highlight_id ? row : r));
       setData((prev) => prev && { ...prev, deck: patch(prev.deck), deck_below: patch(prev.deck_below) });
       if (action !== null && isVerdict(action, row)) {

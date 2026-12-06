@@ -10,18 +10,24 @@ interface VerdictControlProps {
   /** The row as the backend now holds it, so callers can patch their lists without a refetch,
    * and the action that changed it. */
   onChanged: (row: Row, action: VerdictAction) => void;
-  /** An action on this row started elsewhere (the deck's keys) is in flight. */
-  pending?: boolean;
+  /** Hands each action to the caller instead of sending it here, so a caller with its own
+   * queue (the deck, whose keys act on the same card) runs buttons and keys through one path.
+   * `onChanged` is then not called. */
+  onAction?: (action: VerdictAction) => void;
 }
 
 /** ☆ · Yes · Edge case · No · F for one highlight and code (actions in `lib/verdict.ts`). */
-export default function VerdictControl({ row, codeId, size = "large", onChanged, pending = false }: VerdictControlProps) {
+export default function VerdictControl({ row, codeId, size = "large", onChanged, onAction }: VerdictControlProps) {
   const [sending, setSending] = useState(false);
-  const busy = sending || pending;
+  const busy = sending;
   const [error, setError] = useState<string | null>(null);
   const current = verdictOf(row);
 
   async function run(action: VerdictAction) {
+    if (onAction) {
+      onAction(action);
+      return;
+    }
     const plan = planAction(row, codeId, action);
     if (!plan) return;
     setSending(true);
