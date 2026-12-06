@@ -206,14 +206,21 @@ def create_run(
     rescore_of: int | None = None,
     bulk: bool = False,
     after_proposal: int | None = None,
+    fresh_sample: bool = False,
 ) -> int:
     """With rescore_of (a sample run id), creates a sample rerun for the one code scope_code_id:
     stored with no scope code and kind "sample", so it becomes that code's current sample and
     no other code's. With bulk, creates a bulk run for scope_code_id: no scope code, kind
-    "bulk", the code in summary["code_id"]. With after_proposal too, the rerun skips highlights
-    with a human verdict for the code and records the accepted proposal's id."""
+    "bulk", the code in summary["code_id"]. With fresh_sample, creates a fresh sample run for
+    the one code scope_code_id: no scope code, kind "sample", summary["code_id"] and no
+    rescore_of, so it too becomes that code's current sample only. With after_proposal too, the
+    rerun skips highlights with a human verdict for the code and records the accepted proposal's
+    id."""
     if bulk:
         summary = {"kind": BULK, "code_id": scope_code_id}
+        scope_code_id = None
+    elif fresh_sample:
+        summary = {"kind": SAMPLE, "code_id": scope_code_id}
         scope_code_id = None
     elif rescore_of is not None:
         summary = {"kind": SAMPLE, "code_id": scope_code_id, "rescore_of": rescore_of}
@@ -239,7 +246,8 @@ def run_search(
     rank: Rank = rank_candidates,
 ) -> None:
     """Runs an existing `running` SearchRun: a bulk run when its kind is bulk, a sample rerun
-    when it has rescore_of, a sample run when it has no scope code, else a find-more run for
+    when it has rescore_of, a one-code sample run when it has a code_id but no rescore_of, a
+    sample run when it has no scope code, else a find-more run for
     that code. On any error the run is marked failed, rows already committed stay, and the
     error is re-raised."""
     try:
@@ -249,6 +257,8 @@ def run_search(
             _bulk(db_c, db_t, run_id, run.summary["code_id"], client)
         elif rescore_of is not None:
             _rescore_sample(db_c, db_t, run_id, run.summary["code_id"], rescore_of, client)
+        elif (run.summary or {}).get("kind") == SAMPLE and (run.summary or {}).get("code_id") is not None:
+            _code_sample(db_c, db_t, run_id, run.summary["code_id"], client, rng)
         elif run.scope_code_id is None:
             _sample(db_c, db_t, run_id, client, rng)
         else:
@@ -414,6 +424,38 @@ def _sample(db_c: Session, db_t: Session, run_id: int, client: JevClient, rng: r
 
     with ThreadPoolExecutor(max_workers=max(1, cfg.jev_concurrency)) as pool:
         judging = _Judging(db_c, db_t, run_id, client, pool, [], summarize)
+        sample = draw_sample(judging.all_ids, cfg.sample_size, rng)
+        size = max(1, cfg.jev_concurrency)
+        for start in range(0, len(sample), size):
+            judging.judge_batch(sample[start : start + size])
+        judging.finish()
+
+
+def _code_sample(
+    db_c: Session, db_t: Session, run_id: int, code_id: int, client: JevClient, rng: random.Random
+) -> None:
+    """Judges a fresh draw of `search.sample_size` random highlights for one code only, complete
+    or not, so it becomes that code's current sample and leaves other codes' samples alone."""
+    cfg = get_config().search
+
+    def summarize(j: _Judging) -> dict:
+        return {
+            "kind": SAMPLE,
+            "code_id": code_id,
+            "codes": {
+                str(code_id): {
+                    "positives": j.positives[code_id],
+                    "tries": j.answered[code_id],
+                    "few": j.positives[code_id] < cfg.hard_to_find_below,
+                }
+            }
+            if j.answered.get(code_id)
+            else {},
+            **_counts(j),
+        }
+
+    with ThreadPoolExecutor(max_workers=max(1, cfg.jev_concurrency)) as pool:
+        judging = _Judging(db_c, db_t, run_id, client, pool, [code_id], summarize, only_code_ids=[code_id])
         sample = draw_sample(judging.all_ids, cfg.sample_size, rng)
         size = max(1, cfg.jev_concurrency)
         for start in range(0, len(sample), size):
@@ -697,30 +739,40 @@ def _check_can_start(db_c: Session, db_t: Session, scope_code_id: int | None) ->
         )
 
 
+def _check_one_code(db_t: Session, code_id: int) -> None:
+    """A one-code sample run or rerun needs no other Jev job and an active code."""
+    check_no_jev_job(db_t)
+    if db_t.get(Code, code_id) is None:
+        raise ScopeCodeNotFound(f"Code {code_id} does not exist.")
+    if not _active(db_t, code_id):
+        raise RunConflict(f"Code {code_id} is not an active code of the current codebook.")
+
+
 def _check_can_rescore(db_t: Session, code_id: int) -> int:
     """A sample rerun needs an active code with a current sample; returns that sample's run id."""
     from .judgments import latest_sample_run_id
 
-    check_no_jev_job(db_t)
-    if db_t.get(Code, code_id) is None:
-        raise ScopeCodeNotFound(f"Code {code_id} does not exist.")
-    if code_id not in {c.id for c in embeddings.current_active_codes(db_t)}:
-        raise RunConflict(f"Code {code_id} is not an active code of the current codebook.")
+    _check_one_code(db_t, code_id)
     sample_run_id = latest_sample_run_id(db_t, code_id)
     if sample_run_id is None:
         raise RunConflict(f"Code {code_id} has no sample to rerun; start a sample run first.")
     return sample_run_id
 
 
-def start_run(scope_code_id: int | None, rescore_sample: bool = False) -> int:
+def start_run(scope_code_id: int | None, rescore_sample: bool = False, fresh_sample: bool = False) -> int:
     """Creates a running SearchRun (a sample run when scope_code_id is None; with rescore_sample,
-    a rerun of that code's current sample for that code only) and runs it on a daemon thread
-    with its own sessions."""
-    if rescore_sample and scope_code_id is None:
-        raise ValueError("A sample rerun needs a code.")
+    a rerun of that code's current sample for that code only; with fresh_sample, a fresh random
+    sample for that code only) and runs it on a daemon thread with its own sessions."""
+    if (rescore_sample or fresh_sample) and scope_code_id is None:
+        raise ValueError("A one-code sample run needs a code.")
+    if rescore_sample and fresh_sample:
+        raise ValueError("Choose a sample rerun or a fresh sample, not both.")
     with _start_lock:
         with CorticoSession() as db_c, TaggingSession() as db_t:
-            if rescore_sample:
+            if fresh_sample:
+                _check_one_code(db_t, scope_code_id)
+                run_id = create_run(db_t, scope_code_id, fresh_sample=True)
+            elif rescore_sample:
                 rescore_of = _check_can_rescore(db_t, scope_code_id)
                 run_id = create_run(db_t, scope_code_id, rescore_of=rescore_of)
             else:
