@@ -226,9 +226,19 @@ available to testers.
 - Cortico transcript text may be hosted on Supabase and AWS. The highlights already exist in
   Cortico; no highlighting pipeline is run.
 
-## 8. Open question
+- The tester highlights are new Cortico highlights, not in `acp_pipeline_snapshot.db`. All
+  testers work from the same set of about 600, so the combined view compares testers
+  highlight by highlight.
 
-- The tester highlight sets are not in this repo. What file holds them, and are they in
-  `acp_pipeline_snapshot.db` (so a set is a list of highlight ids), or are they new
-  highlights that must be loaded into the `cortico` schema and embedded (a small OpenAI
-  embedding cost)? Do testers' sets overlap?
+## 8. Consequences of the highlight decision (my calls)
+
+- The `cortico` schema holds the new highlights, plus the conversations, snippets,
+  guide questions and projects they belong to, loaded by `admin.py load-cortico <file>`. The
+  snapshot itself is not uploaded.
+- `admin.tester_highlight` stays, and `add-tester` assigns the whole loaded set by default.
+  That keeps different sets possible later at no extra cost.
+- The ~600 highlights are embedded once by the script (well under $0.01 with
+  `text-embedding-3-small`), and the vectors are uploaded to Storage.
+- The loader's input format is not settled until the user provides the highlights file. The
+  loader maps it onto the five Cortico tables the app already reads (`models_cortico.py`), so
+  the rest of the design doesn't depend on that format.
