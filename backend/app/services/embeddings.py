@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from ..config import get_config
 from ..models import Code, CodeExemplar, Codebook
 from ..models_cortico import Highlight
+from ..tenant import tenant_key
 
 MAX_EXEMPLARS = 3
 EXEMPLAR_WORDS = 80
@@ -65,7 +66,8 @@ class OpenAIEmbeddingClient:
         return vectors, tokens
 
 
-_cache: dict[tuple[str, str], tuple[list[int], np.ndarray]] = {}
+# Keyed by (tenant_key(), kind), so testers never share loaded vectors.
+_cache: dict[tuple[str, tuple[str, str]], tuple[list[int], np.ndarray]] = {}
 
 
 def clear_cache() -> None:
@@ -73,8 +75,9 @@ def clear_cache() -> None:
 
 
 def _load(kind: tuple[str, str]) -> tuple[list[int], np.ndarray]:
-    if kind in _cache:
-        return _cache[kind]
+    cached = _cache.get((tenant_key(), kind))
+    if cached is not None:
+        return cached
     directory = get_config().embeddings.dir_abspath
     vec_path, ids_path = directory / kind[0], directory / kind[1]
     if not vec_path.exists() or not ids_path.exists():
@@ -84,7 +87,7 @@ def _load(kind: tuple[str, str]) -> tuple[list[int], np.ndarray]:
     if len(ids) != vectors.shape[0]:
         # A crash between the two renames in _save; the next embed_all redoes the pair.
         return [], np.zeros((0, 0), dtype=np.float32)
-    _cache[kind] = (ids, vectors)
+    _cache[(tenant_key(), kind)] = (ids, vectors)
     return ids, vectors
 
 
@@ -97,7 +100,7 @@ def _save(kind: tuple[str, str], ids: list[int], vectors: np.ndarray) -> None:
     ids_tmp.write_text(json.dumps(ids))
     os.replace(vec_tmp, vec_path)
     os.replace(ids_tmp, ids_path)
-    _cache[kind] = (list(ids), vectors.astype(np.float32))
+    _cache[(tenant_key(), kind)] = (list(ids), vectors.astype(np.float32))
 
 
 def _normalise(vectors: list[list[float]]) -> np.ndarray:

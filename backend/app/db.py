@@ -1,23 +1,14 @@
 from __future__ import annotations
 
 import os
-import re
 
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
 from .config import get_config
+from .tenant import check_schema_name, current_schema
 
 config = get_config()
-
-SCHEMA_NAME = re.compile(r"^t_[a-z0-9_]{1,40}$")
-
-
-def check_schema_name(schema: str) -> str:
-    """The name, if it is safe to put double-quoted into SQL; ValueError otherwise."""
-    if not SCHEMA_NAME.match(schema):
-        raise ValueError(f"invalid schema name: {schema!r}")
-    return schema
 
 
 def _postgres_engine(url: str):
@@ -73,11 +64,25 @@ def set_search_path(connection, schema: str) -> None:
     connection.execute(text(f'SET LOCAL search_path TO "{check_schema_name(schema)}", public'))
 
 
+def _is_postgres(connection) -> bool:
+    return connection.dialect.name == "postgresql"
+
+
 @event.listens_for(TaggingSession, "after_begin")
-def _test_schema_search_path(_session, _transaction, connection):
-    schema = pg_test_schema()
+def _tagging_search_path(_session, _transaction, connection):
+    if not _is_postgres(connection):
+        return
+    schema = current_schema.get() or pg_test_schema()
     if schema:
         set_search_path(connection, schema)
+
+
+@event.listens_for(CorticoSession, "after_begin")
+def _cortico_search_path(_session, _transaction, connection):
+    schema = current_schema.get()
+    if schema and _is_postgres(connection):
+        set_search_path(connection, schema)
+        connection.execute(text("SET LOCAL transaction_read_only = on"))
 
 
 def create_tagging_tables() -> None:

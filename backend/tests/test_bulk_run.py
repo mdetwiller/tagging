@@ -210,7 +210,7 @@ def test_cancel_stops_between_batches(codes, sessions, batch):  # noqa: F811
     assert run.finished_at is not None
     assert len(client.bodies) == BATCH
     assert run.summary["answered"] == BATCH < run.summary["total"]
-    assert run.id not in search_run._cancel
+    assert ("local", run.id) not in search_run._cancel
 
 
 def test_cancel_unknown_or_not_running(codes, sessions, batch):  # noqa: F811
@@ -233,7 +233,7 @@ def test_resume_asks_only_unanswered(codes, sessions, corpus, batch, monkeypatch
     assert done.summary["positives"] == len(corpus)
     assert done.requests == len(corpus)
     assert "error" not in done.summary
-    assert run.id not in search_run._cancel
+    assert ("local", run.id) not in search_run._cancel
 
 
 def test_resume_skips_highlights_judged_since_cancel(codes, sessions, corpus, batch, monkeypatch):  # noqa: F811
@@ -303,7 +303,7 @@ def test_change_during_bulk_run_cancels_it(codes, sessions, batch, edit):  # noq
         version_id = versions.save_version(s, "before").id
         rules.set_rules(s, a, ["inc"], [], source="user")
     run_id = search_run.create_run(db_t, a, bulk=True)
-    search_run._cancel[run_id] = threading.Event()
+    search_run._cancel[("local", run_id)] = threading.Event()
 
     def on_call(n: int) -> None:
         if n != 1:
@@ -315,7 +315,7 @@ def test_change_during_bulk_run_cancels_it(codes, sessions, batch, edit):  # noq
                 rules.set_rules(s, a, ["other"], [], source="user")
             else:
                 versions.restore(s, version_id)
-        assert search_run._cancel[run_id].is_set()
+        assert search_run._cancel[("local", run_id)].is_set()
 
     client = FakeJev(lambda h, c: 0.0, on_call=on_call)
     search_run.run_search(db_c, db_t, run_id, client, random.Random(0))
@@ -327,7 +327,7 @@ def test_threshold_edit_during_bulk_run_does_not_cancel_it(codes, sessions, batc
     a = codes["A"]
     db_c, db_t = sessions
     run_id = search_run.create_run(db_t, a, bulk=True)
-    search_run._cancel[run_id] = threading.Event()
+    search_run._cancel[("local", run_id)] = threading.Event()
 
     def on_call(n: int) -> None:
         if n == 1:
@@ -409,7 +409,7 @@ def test_post_bulk_in_background(codes, corpus, batch, unlocked, monkeypatch):  
     assert run["status"] == "done"
     assert run["summary"]["answered"] == len(corpus)
     assert str(a) not in overview["samples"] and str(a) not in overview["find_more"]
-    assert run_id not in search_run._cancel
+    assert ("local", run_id) not in search_run._cancel
 
 
 def test_post_cancel_and_resume_in_background(codes, corpus, batch, unlocked, monkeypatch):  # noqa: F811

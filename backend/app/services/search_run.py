@@ -16,6 +16,7 @@ from ..config import get_config
 from ..db import CorticoSession, TaggingSession
 from ..models import Code, CodeExemplar, Coding, DriftProposal, RunHighlight, SearchRun
 from ..models_cortico import Highlight
+from ..tenant import start_thread, tenant_key
 from . import completion, embeddings, marks, rules
 from .embeddings import rank_candidates
 from .jev import (
@@ -532,7 +533,7 @@ def _bulk(db_c: Session, db_t: Session, run_id: int, code: int, client: JevClien
     is left. Stops between batches once the run's cancel event is set. The first finish is kept
     in `first_finished_at`, which a resume never overwrites (the corrections baseline)."""
     cfg = get_config().search
-    cancelled = _cancel.setdefault(run_id, threading.Event())
+    cancelled = _cancel.setdefault(_key(run_id), threading.Event())
     run = db_t.get(SearchRun, run_id)
     before = run.summary or {}
     earlier = {
@@ -640,19 +641,31 @@ def _find_more(
         judging.finish()
 
 
-# Guards check-and-start of every Jev job (search runs and drift proposal scores), so at most
-# one runs at a time.
-_start_lock = threading.Lock()
-_threads: dict[int, threading.Thread] = {}
+# In-memory run state is per tester (tenant_key()), because run ids repeat across tester schemas.
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+_threads: dict[tuple[str, int], threading.Thread] = {}
 # A bulk run's cancel event, from its start (or resume) until its thread ends.
-_cancel: dict[int, threading.Event] = {}
+_cancel: dict[tuple[str, int], threading.Event] = {}
+
+
+def _lock() -> threading.Lock:
+    """Guards check-and-start of the current tester's Jev jobs (search runs and drift proposal
+    scores), so at most one runs at a time per tester."""
+    key = tenant_key()
+    with _locks_guard:
+        return _locks.setdefault(key, threading.Lock())
+
+
+def _key(run_id: int) -> tuple[str, int]:
+    return tenant_key(), run_id
 
 
 def _drop_cancel(run_id: int, event: threading.Event | None) -> None:
     """Removes the run's cancel event only if it is still this one: a resume may already have
     registered a new event for the same run."""
-    if event is not None and _cancel.get(run_id) is event:
-        del _cancel[run_id]
+    if event is not None and _cancel.get(_key(run_id)) is event:
+        del _cancel[_key(run_id)]
 
 
 def _utc_naive(at: datetime) -> datetime:
@@ -701,7 +714,7 @@ def current_bulk_run(db_t: Session, code_id: int) -> SearchRun | None:
 
 def check_no_jev_job(db_t: Session) -> None:
     """Raises RunConflict while a search run or a proposal score is running. Call it under
-    _start_lock."""
+    _lock()."""
     if db_t.scalars(select(SearchRun.id).where(SearchRun.status == "running")).first() is not None:
         raise RunConflict("A search run is already running.")
     if db_t.scalars(select(DriftProposal.id).where(DriftProposal.score_status == "running")).first() is not None:
@@ -767,7 +780,7 @@ def start_run(scope_code_id: int | None, rescore_sample: bool = False, fresh_sam
         raise ValueError("A one-code sample run needs a code.")
     if rescore_sample and fresh_sample:
         raise ValueError("Choose a sample rerun or a fresh sample, not both.")
-    with _start_lock:
+    with _lock():
         with CorticoSession() as db_c, TaggingSession() as db_t:
             if fresh_sample:
                 _check_one_code(db_t, scope_code_id)
@@ -794,7 +807,7 @@ def start_rerun_after_accept(code_id: int, proposal_id: int) -> dict:
     sample for that code, skipping highlights with a human verdict (an accepted test already
     re-asked those). Returns {"started": True, "run_id"} or {"started": False, "reason"}; never
     raises a conflict, because the accept has already been saved."""
-    with _start_lock:
+    with _lock():
         with TaggingSession() as db_t:
             try:
                 rescore_of = _check_can_rescore(db_t, code_id)
@@ -813,12 +826,10 @@ def start_rerun_after_accept(code_id: int, proposal_id: int) -> dict:
 
 
 def _launch(run_id: int, bulk: bool = False) -> None:
-    """Starts the run's thread. Call it under _start_lock, after the run is marked running."""
+    """Starts the run's thread. Call it under _lock(), after the run is marked running."""
     if bulk:
-        _cancel[run_id] = threading.Event()
-    thread = threading.Thread(target=_background, args=(run_id,), daemon=True, name=f"search-run-{run_id}")
-    _threads[run_id] = thread
-    thread.start()
+        _cancel[_key(run_id)] = threading.Event()
+    _threads[_key(run_id)] = start_thread(_background, args=(run_id,), name=f"search-run-{run_id}")
 
 
 def _active(db_t: Session, code_id: int) -> bool:
@@ -831,7 +842,7 @@ def start_bulk(code_id: int) -> int:
     current bulk run (an interrupted one is resumed, not restarted)."""
     from .bulk_unlock import unlock_status
 
-    with _start_lock:
+    with _lock():
         with TaggingSession() as db_t:
             check_no_jev_job(db_t)
             if db_t.get(Code, code_id) is None:
@@ -872,7 +883,7 @@ def cancel(run_id: int) -> None:
             raise RunConflict(f"Search run {run_id} is not a bulk run; only a bulk run can be cancelled.")
         if run.status != "running":
             raise RunConflict(f"Search run {run_id} is not running.")
-    event = _cancel.get(run_id)
+    event = _cancel.get(_key(run_id))
     if event is None:
         raise RunConflict(f"Search run {run_id} is not running.")
     event.set()
@@ -884,7 +895,7 @@ def resume_bulk(run_id: int) -> None:
     answered. Refused when the code's name, definition or rules changed after the run started."""
     from .bulk_unlock import last_change_at
 
-    with _start_lock:
+    with _lock():
         with TaggingSession() as db_t:
             run = db_t.get(SearchRun, run_id)
             if run is None:
@@ -914,7 +925,7 @@ def resume_bulk(run_id: int) -> None:
 
 
 def _background(run_id: int) -> None:
-    event = _cancel.get(run_id)
+    event = _cancel.get(_key(run_id))
     try:
         _run_in_background(run_id)
     finally:
@@ -938,7 +949,7 @@ def _run_in_background(run_id: int) -> None:
 
 
 def join(run_id: int, timeout: float | None = None) -> None:
-    thread = _threads.get(run_id)
+    thread = _threads.get(_key(run_id))
     if thread is not None:
         thread.join(timeout)
 
@@ -946,7 +957,8 @@ def join(run_id: int, timeout: float | None = None) -> None:
 def fail_orphaned_runs(db_t: Session) -> None:
     """Runs left `running` by a stopped server have no thread; mark them failed."""
     for run in db_t.scalars(select(SearchRun).where(SearchRun.status == "running")):
-        if run.id in _threads and _threads[run.id].is_alive():
+        thread = _threads.get(_key(run.id))
+        if thread is not None and thread.is_alive():
             continue
         run.status, run.finished_at = "failed", _now()
         run.summary = {**(run.summary or {}), "error": "The server stopped during the run."}
