@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import re
 import secrets
 from collections.abc import Iterable
@@ -8,6 +10,7 @@ from collections.abc import Iterable
 import numpy as np
 from sqlalchemy import select, text, update
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import StatementError
 from sqlalchemy.orm import Session
 
 from .. import models_cortico  # noqa: F401  registers the Cortico tables on CorticoBase
@@ -37,11 +40,26 @@ def _names() -> SharedNames:
     return DEFAULT_NAMES
 
 
-def _literal(value: str) -> str:
-    """A SQL string literal; only for the role password, which DDL can't take as a parameter."""
-    if "\x00" in value:
-        raise ValueError("password contains a NUL byte")
-    return "'" + value.replace("'", "''") + "'"
+SCRAM_ITERATIONS = 4096
+
+
+class RoleSetupError(RuntimeError):
+    """The role statement failed; carries the server's reason, never the statement."""
+
+
+def scram_verifier(password: str, salt: bytes | None = None) -> str:
+    """A SCRAM-SHA-256 verifier for `password`, in the form Postgres stores, so the plaintext
+    never reaches the server or its statement log."""
+    if not password.isascii():
+        # Postgres SASLpreps non-ASCII passwords at login; this side does not.
+        raise ValueError("the app role password must be ASCII")
+    salt = salt if salt is not None else secrets.token_bytes(16)
+    salted = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, SCRAM_ITERATIONS)
+    client_key = hmac.new(salted, b"Client Key", "sha256").digest()
+    stored_key = hashlib.sha256(client_key).digest()
+    server_key = hmac.new(salted, b"Server Key", "sha256").digest()
+    b64 = lambda raw: base64.b64encode(raw).decode()  # noqa: E731
+    return f"SCRAM-SHA-256${SCRAM_ITERATIONS}:{b64(salt)}${b64(stored_key)}:{b64(server_key)}"
 
 
 def normalize_code(code: str) -> str:
@@ -76,10 +94,17 @@ def setup_database(admin_engine: Engine, app_role: str, app_password: str) -> No
     names = _names()
     if not _ROLE.match(app_role):
         raise ValueError(f"invalid role name: {app_role!r}")
+    verifier = scram_verifier(app_password)
     with admin_engine.begin() as conn:
         exists = conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": app_role}).first()
         verb = "ALTER" if exists else "CREATE"
-        conn.execute(text(f'{verb} ROLE "{app_role}" LOGIN PASSWORD {_literal(app_password)}'))
+        try:
+            # Sent to the driver as is: text() would read the verifier's ":" runs as bind names.
+            conn.exec_driver_sql(f"{verb} ROLE \"{app_role}\" LOGIN PASSWORD '{verifier}'")
+        except StatementError as exc:
+            diag = getattr(exc.orig, "diag", None)
+            reason = getattr(diag, "message_primary", None) or type(exc.orig).__name__
+            raise RoleSetupError(f"could not {verb.lower()} role {app_role}: {reason}") from None
         for schema in (names.admin, names.cortico):
             conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"'))
             conn.execute(text(f'GRANT USAGE ON SCHEMA "{schema}" TO "{app_role}"'))

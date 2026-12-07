@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import secrets
 from pathlib import Path
 
@@ -79,10 +80,45 @@ def test_normalize_code():
     assert workspaces.normalize_code(" abcd-efgh 2345 ") == "ABCDEFGH2345"
 
 
+def test_scram_verifier_format():
+    verifier = workspaces.scram_verifier("pw", salt=b"0123456789abcdef")
+    assert re.fullmatch(r"SCRAM-SHA-256\$4096:[A-Za-z0-9+/=]{24}\$[A-Za-z0-9+/=]{44}:[A-Za-z0-9+/=]{44}", verifier)
+    assert workspaces.scram_verifier("pw", salt=b"0123456789abcdef") == verifier
+    with pytest.raises(ValueError):
+        workspaces.scram_verifier("pässword")
+
+
 def test_slug_rejects_unusable_labels():
     assert workspaces.schema_for_label("Tester A (pilot)") == "t_tester_a_pilot"
     with pytest.raises(ValueError):
         workspaces.schema_for_label("---")
+
+
+@needs_pg
+def test_app_role_logs_in_with_password_sent_as_verifier(ws):
+    engine, _, role, app_engine = ws
+    with app_engine().connect() as conn:
+        assert conn.execute(text("SELECT current_user")).scalar() == role
+    with engine.connect() as conn:
+        stored = conn.execute(text("SELECT rolpassword FROM pg_authid WHERE rolname = :r"), {"r": role}).scalar()
+    assert stored.startswith("SCRAM-SHA-256$4096:")
+
+
+@needs_pg
+def test_role_failure_hides_password(ws):
+    engine, _, _, app_engine = ws
+    other, password = f"tagging_other_{secrets.token_hex(4)}", f"pw-{secrets.token_hex(12)}"
+    try:
+        # The app role lacks CREATEROLE, so the role statement itself fails.
+        with pytest.raises(workspaces.RoleSetupError) as caught:
+            workspaces.setup_database(app_engine(), other, password)
+        message = str(caught.value)
+        assert "permission denied" in message
+        assert password not in message and "PASSWORD" not in message and "SCRAM" not in message
+        assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text(f'DROP ROLE IF EXISTS "{other}"'))
 
 
 @needs_pg

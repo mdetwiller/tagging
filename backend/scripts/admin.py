@@ -137,7 +137,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         args.run(args)
-    except (ValueError, LookupError) as exc:
+    except (ValueError, LookupError, workspaces.RoleSetupError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     return 0
