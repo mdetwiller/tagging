@@ -242,3 +242,35 @@ available to testers.
 - The loader's input format is not settled until the user provides the highlights file. The
   loader maps it onto the five Cortico tables the app already reads (`models_cortico.py`), so
   the rest of the design doesn't depend on that format.
+
+## 9. The highlights file
+
+Source: `data/cortico/project_231_highlights.json` (gitignored), fetched 2026-12-06 from the
+Cortico V2 API for project 231 (codebook 266).
+
+- `highlights`: 908 highlights from 37 conversations, all `is_active`, type
+  `highlight_community`. The `removed` section (internal, no codes, duplicates, contained:
+  147 ids) lists ids that are already absent from `highlights`; the loader skips any id in
+  `removed` anyway, so a later file that keeps them is still handled. The user said "about
+  600"; the file has 908 after removals, and sample runs of 100 still fit.
+- None of the highlight or conversation ids are in `acp_pipeline_snapshot.db`, so the
+  `cortico` schema is loaded only from this file.
+- Mapping onto `models_cortico.py`: `highlight.id` = `id`, `text` = `content`,
+  `conversation_id`, `start_offset` / `end_offset` = `audio_start_offset` /
+  `audio_end_offset`, `created_at`; `conversation` rows from `conversation_id`,
+  `conversation_title` and `project_id`; one `project` row (231).
+- No speaker turns (`snippet`) or guide questions are in the file. In the app only the
+  offline topic pipeline (`services/topics.py`) reads them, so their views are empty in
+  hosted mode and nothing testers use is affected.
+- Not loaded: `user_id`, `user_name`, `secret`, `highlight_share_id`, `listen_count` (who
+  made each highlight and share secrets don't belong in the hosted database).
+- Each highlight carries `codes` (2 to 6 Cortico code names, 70 distinct, from codebook 266).
+  These are the existing human codings in Cortico. Whether they are loaded is open
+  question 10.1.
+
+## 10. Open question
+
+1. Which codebook do testers get, and should the Cortico `codes` already on each highlight be
+   kept? Options: not loaded at all, so testers start blind (my pick, since showing them
+   would bias testers' judgments); or loaded into the `cortico` schema for the researcher's
+   combined view only, as a reference column testers never see.
