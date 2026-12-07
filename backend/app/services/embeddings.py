@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from ..config import get_config
 from ..db import CorticoSession, TaggingSession
 from ..models import Code, CodeExemplar, Codebook, EmbeddingBlob, _now
+from ..models_admin import CORTICO_SCHEMA
 from ..models_cortico import Highlight
 from ..tenant import tenant_key
 
@@ -27,9 +28,9 @@ log = logging.getLogger(__name__)
 
 # Hosted mode keeps each kind in one EmbeddingBlob row: codes in the tester's schema, highlights
 # in the shared schema, which the app only reads.
-SHARED_SCHEMA = "cortico"
+SHARED_SCHEMA = CORTICO_SCHEMA
 _DB_KIND = {HIGHLIGHTS: "highlights", CODES: "codes"}
-_shared_blob = EmbeddingBlob.__table__.to_metadata(MetaData(), schema="cortico")
+_shared_blob = EmbeddingBlob.__table__.to_metadata(MetaData(), schema=CORTICO_SCHEMA)
 
 
 def _use_db_storage() -> bool:
@@ -112,7 +113,7 @@ def _load_db(kind: tuple[str, str]) -> tuple[list[int], np.ndarray]:
         with CorticoSession() as db_c:
             row = db_c.execute(
                 select(_shared_blob).where(_shared_blob.c.kind == _DB_KIND[kind]),
-                execution_options={"schema_translate_map": {"cortico": SHARED_SCHEMA}},
+                execution_options={"schema_translate_map": {CORTICO_SCHEMA: SHARED_SCHEMA}},
             ).first()
     else:
         with TaggingSession() as db_t:

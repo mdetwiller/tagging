@@ -1,0 +1,364 @@
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+from collections.abc import Iterable
+
+import numpy as np
+from sqlalchemy import select, text, update
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.orm import Session
+
+from .. import models_cortico  # noqa: F401  registers the Cortico tables on CorticoBase
+from ..config import get_config
+from ..db import Base, CorticoBase, TaggingSession
+from ..models import EmbeddingBlob, _now
+from ..models_admin import AdminBase, CorticoCode, SharedNames, Tester, TesterHighlight
+from ..tenant import check_schema_name, use_schema
+from . import codebook_import, embeddings, marks
+
+__all__ = ["use_schema"]
+
+# Read at call time, so tests can swap in stand-ins.
+DEFAULT_NAMES = SharedNames()
+
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+CODE_LENGTH = 12
+CORTICO_VIEWS = ("highlight", "conversation", "project", "snippet", "guidequestion")
+# The highlights file's own column names for fields that are never loaded.
+NOT_LOADED = ("user_id", "user_name", "secret", "highlight_share_id", "listen_count")
+REVIEW_STATUS = "ACCEPTED"
+
+_ROLE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+
+
+def _names() -> SharedNames:
+    return DEFAULT_NAMES
+
+
+def _literal(value: str) -> str:
+    """A SQL string literal; only for the role password, which DDL can't take as a parameter."""
+    if "\x00" in value:
+        raise ValueError("password contains a NUL byte")
+    return "'" + value.replace("'", "''") + "'"
+
+
+def normalize_code(code: str) -> str:
+    return code.replace(" ", "").replace("-", "").upper()
+
+
+def hash_code(code: str) -> str:
+    return hashlib.sha256(normalize_code(code).encode()).hexdigest()
+
+
+def _new_code() -> str:
+    return "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+
+
+def schema_for_label(label: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")[:40].rstrip("_")
+    if not slug:
+        raise ValueError(f"label {label!r} has no letters or digits to name a schema with")
+    return check_schema_name(f"t_{slug}")
+
+
+def _admin_session(engine: Engine | Connection) -> Session:
+    return Session(bind=engine.execution_options(schema_translate_map=_names().schema_map(_names().admin)))
+
+
+# Database and shared Cortico data.
+
+
+def setup_database(admin_engine: Engine, app_role: str, app_password: str) -> None:
+    """Creates the admin and cortico schemas, the app's login role and its grants. Idempotent;
+    a re-run resets the role's password."""
+    names = _names()
+    if not _ROLE.match(app_role):
+        raise ValueError(f"invalid role name: {app_role!r}")
+    with admin_engine.begin() as conn:
+        exists = conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": app_role}).first()
+        verb = "ALTER" if exists else "CREATE"
+        conn.execute(text(f'{verb} ROLE "{app_role}" LOGIN PASSWORD {_literal(app_password)}'))
+        for schema in (names.admin, names.cortico):
+            conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"'))
+            conn.execute(text(f'GRANT USAGE ON SCHEMA "{schema}" TO "{app_role}"'))
+        AdminBase.metadata.create_all(
+            conn.execution_options(schema_translate_map=names.schema_map(names.admin)),
+            tables=[Tester.__table__, TesterHighlight.__table__],
+        )
+        conn.execute(
+            text(f'GRANT SELECT ON "{names.admin}".tester, "{names.admin}".tester_highlight TO "{app_role}"')
+        )
+
+
+def _removed_ids(data: dict) -> set[int]:
+    return {int(i) for ids in (data.get("removed") or {}).values() for i in ids}
+
+
+def _count_rows(conn: Connection, schema: str, table: str) -> int:
+    return conn.execute(text(f'SELECT count(*) FROM "{schema}"."{table}"')).scalar()
+
+
+def load_cortico(admin_engine: Engine, data: dict) -> dict:
+    """Loads a Cortico highlights export into the cortico schema, skipping every id listed
+    under `removed`. Returns how many rows were added; a re-run with the same file adds none."""
+    from sqlalchemy.dialects.postgresql import insert
+
+    names = _names()
+    removed = _removed_ids(data)
+    highlights = [h for h in data["highlights"] if int(h["id"]) not in removed]
+    conversations = {
+        int(h["conversation_id"]): {
+            "id": int(h["conversation_id"]),
+            "project_id": h.get("project_id", data.get("project_id")),
+            "title": h.get("conversation_title") or f"Conversation {h['conversation_id']}",
+        }
+        for h in highlights
+    }
+    project_ids = {c["project_id"] for c in conversations.values() if c["project_id"] is not None}
+    tables = {
+        "project": (models_cortico.Project, [{"id": p, "name": f"Project {p}"} for p in sorted(project_ids)]),
+        "conversation": (models_cortico.Conversation, list(conversations.values())),
+        "highlight": (
+            models_cortico.Highlight,
+            [
+                {
+                    "id": int(h["id"]),
+                    "conversation_id": int(h["conversation_id"]),
+                    "text": h["content"],
+                    "start_offset": h["audio_start_offset"],
+                    "end_offset": h["audio_end_offset"],
+                    "review_status": REVIEW_STATUS,
+                }
+                for h in highlights
+            ],
+        ),
+        "cortico_code": (
+            CorticoCode,
+            [
+                {"highlight_id": int(h["id"]), "code_name": name}
+                for h in highlights
+                for name in dict.fromkeys(h.get("codes") or [])
+            ],
+        ),
+    }
+    added: dict[str, int] = {}
+    with admin_engine.begin() as conn:
+        conn = conn.execution_options(schema_translate_map=names.schema_map(names.cortico))
+        CorticoBase.metadata.create_all(conn)
+        CorticoCode.__table__.create(conn, checkfirst=True)
+        EmbeddingBlob.__table__.create(conn, checkfirst=True)
+        for name, (model, rows) in tables.items():
+            before = _count_rows(conn, names.cortico, model.__tablename__)
+            if rows:
+                conn.execute(insert(model.__table__).on_conflict_do_nothing(), rows)
+            added[name] = _count_rows(conn, names.cortico, model.__tablename__) - before
+        readable = ", ".join(f'"{names.cortico}"."{t}"' for t in (*CORTICO_VIEWS, "embedding_blob"))
+        conn.execute(text(f'GRANT SELECT ON {readable} TO "{names.app_role}"'))
+    return {"highlights": added["highlight"], "conversations": added["conversation"], "codes": added["cortico_code"]}
+
+
+def _cortico_highlights(admin_engine: Engine) -> list[tuple[int, str]]:
+    with admin_engine.connect() as conn:
+        rows = conn.execute(text(f'SELECT id, text FROM "{_names().cortico}".highlight ORDER BY id'))
+        return [(int(r.id), r.text) for r in rows]
+
+
+def estimate_highlight_tokens(admin_engine: Engine) -> dict:
+    rows = _cortico_highlights(admin_engine)
+    tokens = sum(embeddings._estimate_tokens(t) for _, t in rows)
+    return {
+        "highlights": len(rows),
+        "est_tokens": tokens,
+        "est_usd": tokens * get_config().embeddings.usd_per_million_tokens / 1_000_000,
+    }
+
+
+def embed_highlights(admin_engine: Engine, client: embeddings.EmbeddingClient) -> int:
+    """Embeds every loaded highlight and replaces the shared "highlights" vectors. Paid.
+    Returns the tokens used."""
+    from sqlalchemy.dialects.postgresql import insert
+
+    rows = _cortico_highlights(admin_engine)
+    batch_size = get_config().embeddings.batch_size
+    vectors: list[list[float]] = []
+    tokens = 0
+    for start in range(0, len(rows), batch_size):
+        batch_vectors, batch_tokens = client.embed([t for _, t in rows[start : start + batch_size]])
+        vectors.extend(batch_vectors)
+        tokens += batch_tokens
+    if not rows:
+        return 0
+    matrix = np.ascontiguousarray(embeddings._normalise(vectors), dtype=np.float32)
+    values = {
+        "kind": "highlights",
+        "ids": [hid for hid, _ in rows],
+        "vectors": matrix.tobytes(),
+        "dim": int(matrix.shape[1]),
+        "updated_at": _now(),
+    }
+    statement = insert(EmbeddingBlob.__table__).values(**values)
+    statement = statement.on_conflict_do_update(index_elements=["kind"], set_={k: v for k, v in values.items() if k != "kind"})
+    with admin_engine.begin() as conn:
+        conn.execution_options(schema_translate_map=_names().schema_map(_names().cortico)).execute(statement)
+    return tokens
+
+
+# Tester workspaces.
+
+
+def _create_views(conn: Connection, schema: str, tester_id: int) -> None:
+    names = _names()
+    c, a, s = names.cortico, names.admin, check_schema_name(schema)
+    views = {
+        "highlight": (
+            f'SELECT h.* FROM "{c}".highlight h JOIN "{a}".tester_highlight th '
+            f"ON th.highlight_id = h.id AND th.tester_id = {int(tester_id)}"
+        ),
+        "conversation": f'SELECT c.* FROM "{c}".conversation c WHERE c.id IN (SELECT conversation_id FROM "{s}".highlight)',
+        "project": f'SELECT p.* FROM "{c}".project p WHERE p.id IN (SELECT project_id FROM "{s}".conversation)',
+        "snippet": f'SELECT sn.* FROM "{c}".snippet sn WHERE sn.conversation_id IN (SELECT id FROM "{s}".conversation)',
+        # guidequestion has no conversation column to limit it by.
+        "guidequestion": f'SELECT g.* FROM "{c}".guidequestion g',
+    }
+    for name in CORTICO_VIEWS:
+        conn.execute(text(f'CREATE OR REPLACE VIEW "{s}"."{name}" AS {views[name]}'))
+
+
+def _grant_workspace(conn: Connection, schema: str) -> None:
+    role, s = _names().app_role, check_schema_name(schema)
+    conn.execute(text(f'GRANT USAGE ON SCHEMA "{s}" TO "{role}"'))
+    tables = ", ".join(f'"{s}"."{t.name}"' for t in Base.metadata.sorted_tables)
+    # No DELETE: rows in the tagging tables are never deleted.
+    conn.execute(text(f'GRANT SELECT, INSERT, UPDATE ON {tables} TO "{role}"'))
+    conn.execute(text(f'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA "{s}" TO "{role}"'))
+    views = ", ".join(f'"{s}"."{v}"' for v in CORTICO_VIEWS)
+    conn.execute(text(f'GRANT SELECT ON {views} TO "{role}"'))
+
+
+def _create_tables(conn: Connection, schema: str) -> None:
+    Base.metadata.create_all(conn.execution_options(schema_translate_map=_names().schema_map(check_schema_name(schema))))
+
+
+def _checked_marks(admin_engine: Engine, marks_in: Iterable[dict] | None) -> list[int]:
+    ids: list[int] = []
+    for mark in marks_in or []:
+        kind = mark.get("kind", marks.FACILITATOR)
+        if kind != marks.FACILITATOR:
+            raise ValueError(f"only facilitator marks can be preset, not {kind!r}")
+        ids.append(int(mark["highlight_id"]))
+    known = {hid for hid, _ in _cortico_highlights(admin_engine)}
+    unknown = sorted(set(ids) - known)
+    if unknown:
+        raise ValueError(f"marks name highlights that aren't loaded: {unknown}")
+    return ids
+
+
+def add_tester(
+    admin_engine: Engine,
+    label: str,
+    codebook: dict,
+    marks_in: list[dict] | None,
+    source_file: str = "admin.py add-tester",
+) -> tuple[Tester, str]:
+    """Creates a tester's workspace in one transaction and returns the tester and the plain
+    access code, which is stored only as a hash."""
+    names = _names()
+    schema = schema_for_label(label)
+    facilitator_ids = _checked_marks(admin_engine, marks_in)
+    with _admin_session(admin_engine) as db:
+        taken = db.scalars(select(Tester.label).where((Tester.label == label) | (Tester.schema_name == schema))).first()
+    if taken is not None:
+        raise ValueError(f"tester {taken!r} already uses the label or schema {schema}")
+    code = _new_code()
+    with admin_engine.begin() as conn:
+        row = conn.execute(
+            text(
+                f'INSERT INTO "{names.admin}".tester (label, schema_name, code_hash, created_at) '
+                "VALUES (:label, :schema, :hash, now()) RETURNING id, created_at"
+            ),
+            {"label": label, "schema": schema, "hash": hash_code(code)},
+        ).one()
+        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        _create_tables(conn, schema)
+        conn.execute(
+            text(
+                f'INSERT INTO "{names.admin}".tester_highlight (tester_id, highlight_id) '
+                f'SELECT :tid, id FROM "{names.cortico}".highlight'
+            ),
+            {"tid": row.id},
+        )
+        _create_views(conn, schema, row.id)
+        _grant_workspace(conn, schema)
+        with use_schema(schema):
+            db_t = TaggingSession(bind=conn, join_transaction_mode="create_savepoint")
+            try:
+                codebook_import.import_reconciled(db_t, codebook, source_file)
+                marks.write(db_t, marks.FACILITATOR, facilitator_ids, True)
+                db_t.commit()
+            finally:
+                db_t.close()
+    tester = Tester(id=row.id, label=label, schema_name=schema, code_hash=hash_code(code), created_at=row.created_at)
+    return tester, code
+
+
+def find_tester(engine: Engine, code: str) -> Tester | None:
+    """The active tester holding this access code."""
+    with _admin_session(engine) as db:
+        tester = db.scalars(
+            select(Tester).where(Tester.code_hash == hash_code(code), Tester.disabled_at.is_(None))
+        ).first()
+        if tester is not None:
+            db.expunge(tester)
+        return tester
+
+
+def active_tester_schemas(engine: Engine) -> list[str]:
+    with _admin_session(engine) as db:
+        schemas = db.scalars(select(Tester.schema_name).where(Tester.disabled_at.is_(None)).order_by(Tester.id))
+        return [check_schema_name(s) for s in schemas]
+
+
+def _testers(conn: Connection) -> list[tuple[int, str]]:
+    rows = conn.execute(text(f'SELECT id, schema_name FROM "{_names().admin}".tester ORDER BY id'))
+    return [(int(r.id), check_schema_name(r.schema_name)) for r in rows]
+
+
+def _update_tester(admin_engine: Engine, label: str, values: dict) -> None:
+    with _admin_session(admin_engine) as db:
+        result = db.execute(update(Tester).where(Tester.label == label).values(**values))
+        if result.rowcount == 0:
+            raise LookupError(f"no tester labelled {label!r}")
+        db.commit()
+
+
+def disable_tester(admin_engine: Engine, label: str) -> None:
+    with _admin_session(admin_engine) as db:
+        tester = db.scalars(select(Tester).where(Tester.label == label)).first()
+    if tester is None:
+        raise LookupError(f"no tester labelled {label!r}")
+    if tester.disabled_at is None:
+        _update_tester(admin_engine, label, {"disabled_at": _now()})
+
+
+def new_code(admin_engine: Engine, label: str) -> str:
+    """Replaces a tester's access code; the old one stops working."""
+    code = _new_code()
+    _update_tester(admin_engine, label, {"code_hash": hash_code(code)})
+    return code
+
+
+def migrate(admin_engine: Engine) -> None:
+    """Adds missing tagging tables to every tester schema, disabled ones included."""
+    with admin_engine.begin() as conn:
+        for _, schema in _testers(conn):
+            _create_tables(conn, schema)
+            _grant_workspace(conn, schema)
+
+
+def rebuild_views(admin_engine: Engine) -> None:
+    with admin_engine.begin() as conn:
+        for tester_id, schema in _testers(conn):
+            _create_views(conn, schema, tester_id)
+            _grant_workspace(conn, schema)

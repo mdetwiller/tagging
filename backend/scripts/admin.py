@@ -1,0 +1,147 @@
+"""The researcher's tools for the hosted database. Connects with ADMIN_DATABASE_URL (a role that
+can create schemas and roles); setup-db also needs APP_DB_PASSWORD, the password it gives the
+app's role. Both are read from the environment only.
+
+  .venv/bin/python scripts/admin.py setup-db
+  .venv/bin/python scripts/admin.py load-cortico ../data/cortico/project_231_highlights.json
+  .venv/bin/python scripts/admin.py embed-highlights            # estimate only
+  .venv/bin/python scripts/admin.py embed-highlights --confirm  # paid OpenAI call
+  .venv/bin/python scripts/admin.py add-tester --label "Tester A" --codebook FILE [--marks FILE]
+  .venv/bin/python scripts/admin.py disable-tester --label "Tester A"
+  .venv/bin/python scripts/admin.py new-code --label "Tester A"
+  .venv/bin/python scripts/admin.py migrate
+  .venv/bin/python scripts/admin.py rebuild-views
+  .venv/bin/python scripts/admin.py export-judgments --out FILE
+
+--marks is a JSON list of {"highlight_id": <id>} (facilitator turns, preset in the workspace).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from sqlalchemy import create_engine  # noqa: E402
+
+from app.models_admin import APP_ROLE  # noqa: E402
+from app.services import embeddings, workspaces  # noqa: E402
+
+
+def _env(name: str) -> str:
+    value = os.environ.get(name)
+    if not value:
+        raise SystemExit(f"{name} is not set in the environment.")
+    return value
+
+
+def _engine():
+    return create_engine(_env("ADMIN_DATABASE_URL"), pool_pre_ping=True)
+
+
+def _read_json(path: str):
+    return json.loads(Path(path).read_text())
+
+
+def setup_db(args) -> None:
+    workspaces.setup_database(_engine(), APP_ROLE, _env("APP_DB_PASSWORD"))
+    print(f"Schemas admin and cortico and role {APP_ROLE} are ready.")
+
+
+def load_cortico(args) -> None:
+    counts = workspaces.load_cortico(_engine(), _read_json(args.file))
+    print(
+        f"Added {counts['highlights']} highlights, {counts['conversations']} conversations "
+        f"and {counts['codes']} Cortico codings."
+    )
+
+
+def embed_highlights(args) -> None:
+    engine = _engine()
+    estimate = workspaces.estimate_highlight_tokens(engine)
+    print(
+        f"{estimate['highlights']} highlights, about {estimate['est_tokens']:,} tokens "
+        f"(about ${estimate['est_usd']:.4f})."
+    )
+    if not args.confirm:
+        print("Nothing embedded. Run again with --confirm to make the paid call.")
+        return
+    tokens = workspaces.embed_highlights(engine, embeddings.OpenAIEmbeddingClient())
+    print(f"Embedded {estimate['highlights']} highlights with {tokens:,} tokens. Restart the backend to load them.")
+
+
+def add_tester(args) -> None:
+    marks = _read_json(args.marks) if args.marks else None
+    tester, code = workspaces.add_tester(
+        _engine(), args.label, _read_json(args.codebook), marks, source_file=Path(args.codebook).name
+    )
+    print(f"Tester {tester.label!r} is in schema {tester.schema_name}.")
+    print(f"Access code (shown once; only its hash is kept): {code}")
+
+
+def disable_tester(args) -> None:
+    workspaces.disable_tester(_engine(), args.label)
+    print(f"Tester {args.label!r} is disabled; their code no longer works.")
+
+
+def new_code(args) -> None:
+    code = workspaces.new_code(_engine(), args.label)
+    print(f"New access code for {args.label!r} (shown once; the old one no longer works): {code}")
+
+
+def migrate(args) -> None:
+    workspaces.migrate(_engine())
+    print("Every tester schema has the current tagging tables.")
+
+
+def rebuild_views(args) -> None:
+    workspaces.rebuild_views(_engine())
+    print("Every tester's Cortico views are rebuilt.")
+
+
+def export_judgments(args) -> None:
+    export = getattr(workspaces, "export_judgments", None)
+    if export is None:
+        raise SystemExit("export-judgments needs the combined judgments view, which isn't built yet.")
+    rows = export(_engine(), Path(args.out))
+    print(f"Wrote {rows} rows to {args.out}.")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("setup-db").set_defaults(run=setup_db)
+    p = sub.add_parser("load-cortico")
+    p.add_argument("file")
+    p.set_defaults(run=load_cortico)
+    p = sub.add_parser("embed-highlights")
+    p.add_argument("--confirm", action="store_true", help="make the paid OpenAI call")
+    p.set_defaults(run=embed_highlights)
+    p = sub.add_parser("add-tester")
+    p.add_argument("--label", required=True)
+    p.add_argument("--codebook", required=True)
+    p.add_argument("--marks")
+    p.set_defaults(run=add_tester)
+    for name, run in (("disable-tester", disable_tester), ("new-code", new_code)):
+        p = sub.add_parser(name)
+        p.add_argument("--label", required=True)
+        p.set_defaults(run=run)
+    sub.add_parser("migrate").set_defaults(run=migrate)
+    sub.add_parser("rebuild-views").set_defaults(run=rebuild_views)
+    p = sub.add_parser("export-judgments")
+    p.add_argument("--out", required=True)
+    p.set_defaults(run=export_judgments)
+    args = parser.parse_args()
+    try:
+        args.run(args)
+    except (ValueError, LookupError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

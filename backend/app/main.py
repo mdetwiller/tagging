@@ -7,18 +7,30 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from . import models  # noqa: F401  registers tables on Base
 from .config import get_config
-from .db import TaggingSession, create_tagging_tables
+from .db import TaggingSession, create_tagging_tables, tagging_engine
 from .routers import bulk, codebook, drift, embeddings, export, review, runs
+from .services import workspaces
 from .services.drift import fail_orphaned_scores
 from .services.search_run import fail_orphaned_runs
+from .tenant import use_schema
+
+
+def _fail_orphans() -> None:
+    with TaggingSession() as db:
+        fail_orphaned_runs(db)
+        fail_orphaned_scores(db)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    create_tagging_tables()
-    with TaggingSession() as db:
-        fail_orphaned_runs(db)
-        fail_orphaned_scores(db)
+    if get_config().hosted:
+        # Tester schemas are created and migrated only by scripts/admin.py.
+        for schema in workspaces.active_tester_schemas(tagging_engine):
+            with use_schema(schema):
+                _fail_orphans()
+    else:
+        create_tagging_tables()
+        _fail_orphans()
     yield
 
 

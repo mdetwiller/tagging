@@ -1,0 +1,154 @@
+{
+  "source": "Invented test data in the shape of a Cortico V2 highlights export",
+  "project_id": 999,
+  "fetched_on": "2026-12-06",
+  "conversations": 2,
+  "highlights_fetched": 7,
+  "rules": [
+    "Invented rules line."
+  ],
+  "removed": {
+    "internal": [
+      9100
+    ],
+    "no_codes": [
+      9101
+    ],
+    "duplicates": [],
+    "contained": [
+      9003
+    ]
+  },
+  "highlights": [
+    {
+      "audio_end_offset": 25.5,
+      "audio_start_offset": 10.0,
+      "audio_status": "ready",
+      "content": "We started a seed library at the community center last spring.",
+      "conversation_id": 101,
+      "created_at": "2024-11-05T23:22:01.000000",
+      "description": "Invented",
+      "id": 9001,
+      "is_active": true,
+      "listen_count": 3,
+      "project_id": 999,
+      "secret": "invented-secret-9001",
+      "tags": [],
+      "title": "",
+      "tool_id": null,
+      "type": "highlight_community",
+      "user_id": 42,
+      "user_name": "Invented Person",
+      "conversation_title": "Invented conversation one",
+      "codes": [
+        "Shared Resources",
+        "Q1: Introduction"
+      ],
+      "highlight_share_id": 79001
+    },
+    {
+      "audio_end_offset": 52.25,
+      "audio_start_offset": 40.0,
+      "audio_status": "ready",
+      "content": "Nobody knew the bus schedule changed until the stop was empty.",
+      "conversation_id": 101,
+      "created_at": "2024-11-05T23:22:02.000000",
+      "description": "Invented",
+      "id": 9002,
+      "is_active": true,
+      "listen_count": 3,
+      "project_id": 999,
+      "secret": "invented-secret-9002",
+      "tags": [],
+      "title": "",
+      "tool_id": null,
+      "type": "highlight_community",
+      "user_id": 42,
+      "user_name": "Invented Person",
+      "conversation_title": "Invented conversation one",
+      "codes": [
+        "Transit",
+        "Information Gaps"
+      ],
+      "highlight_share_id": 79002
+    },
+    {
+      "audio_end_offset": 50.0,
+      "audio_start_offset": 41.0,
+      "audio_status": "ready",
+      "content": "Nobody knew the bus schedule changed.",
+      "conversation_id": 101,
+      "created_at": "2024-11-05T23:22:03.000000",
+      "description": "Invented",
+      "id": 9003,
+      "is_active": true,
+      "listen_count": 3,
+      "project_id": 999,
+      "secret": "invented-secret-9003",
+      "tags": [],
+      "title": "",
+      "tool_id": null,
+      "type": "highlight_community",
+      "user_id": 42,
+      "user_name": "Invented Person",
+      "conversation_title": "Invented conversation one",
+      "codes": [
+        "Transit"
+      ],
+      "highlight_share_id": 79003
+    },
+    {
+      "audio_end_offset": 18.0,
+      "audio_start_offset": 5.0,
+      "audio_status": "ready",
+      "content": "My grandmother taught the whole street to can tomatoes.",
+      "conversation_id": 102,
+      "created_at": "2024-11-05T23:22:04.000000",
+      "description": "Invented",
+      "id": 9004,
+      "is_active": true,
+      "listen_count": 3,
+      "project_id": 999,
+      "secret": "invented-secret-9004",
+      "tags": [],
+      "title": "",
+      "tool_id": null,
+      "type": "highlight_community",
+      "user_id": 42,
+      "user_name": "Invented Person",
+      "conversation_title": "Invented conversation two",
+      "codes": [
+        "Shared Resources",
+        "Family Ties",
+        "Food"
+      ],
+      "highlight_share_id": 79004
+    },
+    {
+      "audio_end_offset": 75.0,
+      "audio_start_offset": 60.0,
+      "audio_status": "ready",
+      "content": "The library is the only place with free internet near us.",
+      "conversation_id": 102,
+      "created_at": "2024-11-05T23:22:05.000000",
+      "description": "Invented",
+      "id": 9005,
+      "is_active": true,
+      "listen_count": 3,
+      "project_id": 999,
+      "secret": "invented-secret-9005",
+      "tags": [],
+      "title": "",
+      "tool_id": null,
+      "type": "highlight_community",
+      "user_id": 42,
+      "user_name": "Invented Person",
+      "conversation_title": "Invented conversation two",
+      "codes": [
+        "Information Gaps",
+        "Libraries"
+      ],
+      "highlight_share_id": 79005
+    }
+  ]
+}
