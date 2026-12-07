@@ -121,12 +121,14 @@ Header (quiet, except the one filled button):
   verdicts since the last version, or 5 in a row agreeing with Jev), which one is counting, and
   why a count restarted (for example "restarted at #4471: you said No, Jev said Yes"). No
   "why?" link and no extra line of text.
-- "version 4": opens a short list of revisions (version number, date, one line on what
-  changed). Opening a version shows the changed words highlighted. Rollback lives in this list
-  and is secondary.
-- Threshold, editable in place.
+- Threshold, editable in place. The top line holds only agreement, the unlock ring and the
+  threshold.
 - "Check for drift": the filled button, top right, with "N judged this session" under it.
 - Definition, shown in full, editable in place on click.
+- On its own line directly below the definition (and below the read-only include / exclude
+  rules), above the proposal: "version 4", which opens a short list of revisions (version
+  number, date, one line on what changed) right below that line. Opening a version shows the
+  changed words highlighted. Rollback lives in this list and is secondary.
 - "Find more for this code" and "Rerun sample" as visible, quiet buttons. When the code has no
   sample, "Run sample" takes the place of "Rerun sample" instead of a disabled button.
 
@@ -182,11 +184,14 @@ Deck (below the header):
 ### 5.5 A Tagged code (prototype tab 4)
 
 Header:
-- Code name (editable), "86% agreement with Jev", "412 / 4,847 highlights tagged" (tags over
-  all non-facilitator highlights), "⚑ 2 corrections ▾", "version 3", threshold (editable).
+- Code name (editable), then a top line with only "86% agreement with Jev", "412 / 4,847
+  highlights tagged" (tags over all non-facilitator highlights) and threshold (editable).
 - Header items each stay on one line; the row wraps between items, not inside them.
 - Buttons: "Check for drift" (quiet) and "Mark complete" (filled).
 - Definition in full, editable in place.
+- On its own line directly below the definition (and its read-only rules), above the proposal:
+  "⚑ 2 corrections ▾" and "version 3". Each opens its panel right below that line; when both
+  are open, corrections come first, then versions.
 - "⚑ N corrections ▾" opens the corrections in place: a line saying looking or dismissing never
   forces a rerun; each corrected highlight with a "You said: Yes · Jev 0.41, not tagged"
   eyebrow and the full verdict control; a quiet "Dismiss flag" (verdicts stay).

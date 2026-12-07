@@ -38,6 +38,8 @@ interface Props {
   onReopen?: () => Promise<void>;
   onToggleCorrections?: () => void;
   correctionsOpen?: boolean;
+  /** The corrections panel, shown under the flag's line while `correctionsOpen`. */
+  corrections?: ReactNode;
 }
 
 const UNLOCK_STEPS = 5;
@@ -144,6 +146,7 @@ export default function CodeHeader({
   onReopen,
   onToggleCorrections,
   correctionsOpen,
+  corrections,
 }: Props) {
   const [versions, setVersions] = useState<CodeVersion[] | null>(null);
   const [versionsOpen, setVersionsOpen] = useState(false);
@@ -339,20 +342,6 @@ export default function CodeHeader({
                 <b>{fmt(overview.tags)}</b> / {fmt(overview.corpus_total)} highlights tagged
               </span>
             )}
-            {!reviewing && onToggleCorrections && overview.corrections > 0 && (
-              <button className="ch-item ch-flag" aria-expanded={correctionsOpen ?? false} onClick={onToggleCorrections}>
-                ⚑ {overview.corrections} {overview.corrections === 1 ? "correction" : "corrections"}{" "}
-                {correctionsOpen ? "▴" : "▾"}
-              </button>
-            )}
-            <button
-              className="ch-item link"
-              aria-expanded={versionsOpen}
-              disabled={versions === null || versions.length === 0}
-              onClick={() => setVersionsOpen((o) => !o)}
-            >
-              version {versions?.length ?? "…"}
-            </button>
             <span className="ch-item muted">
               threshold{" "}
               <InlineEdit
@@ -367,7 +356,6 @@ export default function CodeHeader({
         </div>
         {actions}
       </div>
-      {versionsOpen && versions && <VersionsList versions={versions} />}
       {stage === "out_of_date" && (
         <p className="ch-outdated">Bulk tags are out of date ({fmt(overview.tags)} tagged before the change)</p>
       )}
@@ -402,6 +390,24 @@ export default function CodeHeader({
           )}
         </div>
       )}
+      <div className="ch-links">
+        {!reviewing && onToggleCorrections && overview.corrections > 0 && (
+          <button className="ch-item ch-flag" aria-expanded={correctionsOpen ?? false} onClick={onToggleCorrections}>
+            ⚑ {overview.corrections} {overview.corrections === 1 ? "correction" : "corrections"}{" "}
+            {correctionsOpen ? "▴" : "▾"}
+          </button>
+        )}
+        <button
+          className="ch-item link"
+          aria-expanded={versionsOpen}
+          disabled={versions === null || versions.length === 0}
+          onClick={() => setVersionsOpen((o) => !o)}
+        >
+          version {versions?.length ?? "…"}
+        </button>
+      </div>
+      {correctionsOpen && corrections}
+      {versionsOpen && versions && <VersionsList versions={versions} />}
       <div className="ch-quiet">
         {reviewing && !running && (
           <>

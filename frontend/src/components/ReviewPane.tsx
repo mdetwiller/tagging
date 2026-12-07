@@ -345,9 +345,8 @@ export default function ReviewPane({
           }
           onReopen={reopen}
           onToggleCorrections={() => setShowCorrections((open) => !open)}
-          correctionsOpen={showCorrections}
-        >
-          {!deckStage && showCorrections && (
+          correctionsOpen={!deckStage && showCorrections}
+          corrections={
             <div ref={correctionsRef}>
               <TaggedCorrections
                 codeId={codeId}
@@ -356,7 +355,8 @@ export default function ReviewPane({
                 onDismissed={dismissed}
               />
             </div>
-          )}
+          }
+        >
           {proposalPanel}
         </CodeHeader>
       ) : (

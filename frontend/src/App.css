@@ -1073,6 +1073,16 @@ textarea.ch-def {
   letter-spacing: 0.04em;
 }
 
+.ch-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  margin-top: 6px;
+  color: #555;
+  font-size: 0.93rem;
+}
+
 .ch-quiet {
   display: flex;
   flex-wrap: wrap;

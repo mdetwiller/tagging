@@ -369,6 +369,11 @@ Implications (Claude's, to confirm):
   highlight text and verdict buttons in the sidebar. The tray now lists one line per finished
   code with corrections ("Civic life · 3"); clicking a line opens that code's corrections in
   its header, already expanded and scrolled into view, and judging happens only there.
+- 2026-12-06: the researcher asked for the corrections flag and the version link to sit under
+  the definition, so a panel opens right under the item that opened it. They moved off the
+  header's top line (which keeps agreement, the unlock ring or tagged count, and threshold) to
+  their own line below the definition and rules, above the proposal; corrections and versions
+  open independently below it, corrections first when both are open.
 
 ## Redesigned flows, ranked (target state, revised 2026-12-06)
 
