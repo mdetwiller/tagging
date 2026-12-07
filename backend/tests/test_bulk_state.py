@@ -369,6 +369,7 @@ def test_overview_matches_state(db, db_c, codes, highlights, client, unlocked): 
             "totals": s["totals"] if s["state"] != "stale" else None,
             "unlock": {k: s["unlock"][k] for k in ("judged_since_refinement", "needed", "streak", "streak_needed")},
             "agreement": {k: s["unlock"]["agreement"][k] for k in ("n", "percent_match")},
+            "agreement_current": judgments.agreement_current(db, code_id),
             "tags": s["review_counts"]["human_applied"] + s["review_counts"]["ai_applied"],
             "corpus_total": sum(v for k, v in s["review_counts"].items() if k != "corrections_since_bulk"),
             "has_sample": code_id in judgments.current_samples(db),

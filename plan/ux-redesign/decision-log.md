@@ -374,6 +374,12 @@ Implications (Claude's, to confirm):
   header's top line (which keeps agreement, the unlock ring or tagged count, and threshold) to
   their own line below the definition and rules, above the proposal; corrections and versions
   open independently below it, corrections first when both are open.
+- 2026-12-06: the researcher saw Family life at 0% agreement from 1 verdict, because the header
+  and list counted only verdicts since the last change. Agreement there is now "agreement on
+  the current version": every latest verdict, whenever given, against Jev's call under the
+  current version (a call made since the last change, or the accepted proposal's test answer
+  when the code reads exactly as tested), with verdicts whose only call is older left out and
+  counted in the hover. The bulk agreement warning keeps the since-the-last-change window.
 
 ## Redesigned flows, ranked (target state, revised 2026-12-06)
 

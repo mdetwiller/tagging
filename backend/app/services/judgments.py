@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..config import get_config
 from ..db import CorticoSession
-from ..models import Code, Coding, HighlightStatus, RunHighlight, SearchRun
+from ..models import Code, Coding, DriftProposal, HighlightStatus, ProposalScore, RunHighlight, SearchRun
 from ..models_cortico import Conversation, Highlight
 from . import embeddings, marks, search_run
 from .codebook_edit import CodeNotFound
@@ -224,6 +224,98 @@ def agreement(db: Session, code_id: int) -> dict:
     """Human vs AI over highlights that have both, using the latest row of each; AI yes is a
     probability at or above the code's current threshold."""
     return agreement_stats((human, ai) for _, human, ai in _human_ai_pairs(db, code_id))
+
+
+def agreement_current_many(db: Session, codes: Iterable[Code]) -> dict[int, dict]:
+    """code_id -> {n, percent_match, kappa, skipped}: agreement on the current version. Each
+    non-facilitator highlight's latest human verdict for the code is paired with Jev's call
+    under the current version: the newest AI row written at or after the code's last change
+    (`bulk_unlock.last_change_at`; any AI row when there is none), else, when the newest
+    accepted proposal's test asked the question the code now reads (`drift.test_mismatch`) and
+    the accept wrote no test calls, that test's answer to the proposed question. Verdicts with
+    neither are counted in `skipped`. Jev yes is a probability at or above the code's current
+    threshold."""
+    from . import drift
+    from .bulk_unlock import last_change_at
+
+    codes = list(codes)
+    ids = [c.id for c in codes]
+    if not ids:
+        return {}
+    facilitator = marks.facilitator_ids(db)
+    verdicts: dict[tuple[int, int], tuple[int, bool]] = {}
+    for row_id, code_id, hid, status in db.execute(
+        select(Coding.id, Coding.code_id, Coding.highlight_id, Coding.status).where(
+            Coding.code_id.in_(ids), Coding.is_ai_generated.is_(False)
+        )
+    ):
+        if hid in facilitator:
+            continue
+        if (code_id, hid) not in verdicts or row_id > verdicts[(code_id, hid)][0]:
+            verdicts[(code_id, hid)] = (row_id, status == "applied")
+
+    changed = {cid: last_change_at(db, cid) for cid in ids}
+    calls: dict[tuple[int, int], tuple[int, float]] = {}
+    hids = {hid for _, hid in verdicts}
+    if hids:
+        for row_id, code_id, hid, p, created_at in db.execute(
+            select(Coding.id, Coding.code_id, Coding.highlight_id, Coding.ai_probability, Coding.created_at).where(
+                Coding.code_id.in_(ids), Coding.is_ai_generated.is_(True), Coding.highlight_id.in_(hids)
+            )
+        ):
+            if p is None or (code_id, hid) not in verdicts:
+                continue
+            since = changed[code_id]
+            if since is not None and created_at < since:
+                continue
+            if (code_id, hid) not in calls or row_id > calls[(code_id, hid)][0]:
+                calls[(code_id, hid)] = (row_id, p)
+
+    newest_accepted: dict[int, DriftProposal] = {}
+    for proposal in db.scalars(
+        select(DriftProposal).where(DriftProposal.code_id.in_(ids), DriftProposal.status == "accepted")
+    ):
+        if proposal.code_id not in newest_accepted or proposal.id > newest_accepted[proposal.code_id].id:
+            newest_accepted[proposal.code_id] = proposal
+    tested: dict[int, dict[int, float]] = {}
+    for code_id, proposal in newest_accepted.items():
+        if (proposal.applied or {}).get("test_calls_written") or drift.test_mismatch(db, proposal) is not None:
+            continue
+        answers: dict[int, float] = {}
+        for hid, p in db.execute(
+            select(ProposalScore.highlight_id, ProposalScore.proposed_p)
+            .where(ProposalScore.proposal_id == proposal.id)
+            .order_by(ProposalScore.id)
+        ):
+            if p is not None:
+                answers[hid] = p
+            else:
+                answers.pop(hid, None)
+        tested[code_id] = answers
+
+    pairs: dict[int, list[tuple[bool, bool]]] = {cid: [] for cid in ids}
+    skipped = dict.fromkeys(ids, 0)
+    thresholds = {c.id: c.threshold for c in codes}
+    for (code_id, hid), (_, human) in verdicts.items():
+        call = calls.get((code_id, hid))
+        p = call[1] if call is not None else tested.get(code_id, {}).get(hid)
+        if p is None:
+            skipped[code_id] += 1
+        else:
+            pairs[code_id].append((human, p >= thresholds[code_id]))
+    out = {}
+    for cid in ids:
+        stats = agreement_stats(pairs[cid])
+        out[cid] = {"n": stats["n"], "percent_match": stats["percent_match"], "kappa": stats["kappa"], "skipped": skipped[cid]}
+    return out
+
+
+def agreement_current(db: Session, code_id: int) -> dict:
+    """{n, percent_match, kappa, skipped} for one code; see agreement_current_many."""
+    code = db.get(Code, code_id)
+    if code is None:
+        raise CodeNotFound(code_id)
+    return agreement_current_many(db, [code])[code_id]
 
 
 def disagreements(db: Session, code_id: int) -> list[int]:

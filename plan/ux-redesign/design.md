@@ -261,10 +261,23 @@ embeddings prompt, "Check for drift" rename).
 
 ## 8a. Calls made after the builder check (Claude's; the researcher can overturn them)
 
-- **Agreement everywhere means the latest version.** The researcher asked for "the latest
-  version" of agreement in the header. Use the agreement over verdicts since the last change to
-  the code (as `unlock_status` computes it) in the Reviewing header, the Tagged header and the
-  code list. Hover shows n, so a small window is visible.
+- **Agreement everywhere means the current version** (revised 2026-12-06; this first read
+  "verdicts since the last change", which showed Family life as 0% from 1 verdict). The
+  Reviewing header, the Tagged header and the code list show agreement on the current version
+  (`judgments.agreement_current_many`, the overview's `agreement_current`): every
+  non-facilitator highlight with a verdict for the code, at the researcher's latest verdict
+  whenever it was given, paired with Jev's call under the current version. That call is the
+  newest AI row written at or after the code's last change (any AI row with no change since
+  import), which includes an exactly accepted proposal's test answers, sample reruns, Find more
+  and bulk calls made since; else, when the newest accepted proposal's Jev test asked the
+  question the code now reads (`drift.test_mismatch`: test finished, accepted unedited with
+  every proposed part, code unchanged since) but the accept wrote no test calls, that test's
+  answer to the proposed question. A verdict with neither is left out and counted as
+  `skipped`. Jev yes is at or above the current threshold; an edge case is a yes. The hover
+  reads "N verdicts compared with Jev's calls on the current version", plus "M older calls
+  left out" when any were skipped; with no pairs the header says "No verdicts to compare with
+  Jev yet" and the list "—". `unlock_status`'s own agreement (verdicts since the last
+  refinement or change) still drives the agreement warning under "Tag all highlights".
 - **Setup tools are hidden, not deleted.** This build is still single-user. Codebook import,
   the first highlight embedding and the old setup panel move behind a quiet "Researcher setup"
   link (for preparing the preloaded codebook). The versions panel, batch bar and child / move

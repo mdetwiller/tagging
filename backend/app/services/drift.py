@@ -894,6 +894,26 @@ def _write_test_calls(db: Session, proposal: DriftProposal, code: Code, column: 
     return written
 
 
+def test_mismatch(db: Session, proposal: DriftProposal) -> str | None:
+    """Why an accepted proposal's Jev test did not ask the question the code now reads, or None
+    when it did: the test finished, the proposal was accepted unedited with every proposed
+    part, and the code still reads as tested: the values it applied, and the proposal's `base`
+    for the fields it didn't touch."""
+    applied = dict(proposal.applied or {})
+    if proposal.score_status != "done":
+        return f"Proposal {proposal.id} has no finished Jev test."
+    if applied.get("edited"):
+        return f"Proposal {proposal.id} was edited when accepted, so the test doesn't match the code."
+    if not all(f in applied for f in dict(proposal.proposed or {})):
+        return f"Proposal {proposal.id} was only partly accepted, so the test doesn't match the code."
+    code = db.get(Code, proposal.code_id)
+    current = _base(db, code)
+    tested = {**dict(proposal.base or {}), **applied}
+    if any(current[f] != tested[f] for f in CODE_FIELDS + RULE_FIELDS if f in tested):
+        return f"Code {code.id} has changed since proposal {proposal.id} was accepted."
+    return None
+
+
 def backfill_test_calls(db: Session, proposal_id: int, dry_run: bool = False) -> int:
     """For a proposal accepted before accepts wrote test calls: writes its Jev test's answers as
     the code's latest AI calls, as accept() now does. Refused (DecisionConflict) unless the
@@ -907,17 +927,10 @@ def backfill_test_calls(db: Session, proposal_id: int, dry_run: bool = False) ->
             raise DecisionConflict(f"Proposal {proposal_id} is {proposal.status}, not accepted.")
         if "test_calls_written" in applied:
             raise DecisionConflict(f"Proposal {proposal_id} already had its test calls handled when accepted.")
-        if proposal.score_status != "done":
-            raise DecisionConflict(f"Proposal {proposal_id} has no finished Jev test.")
-        if applied.get("edited"):
-            raise DecisionConflict(f"Proposal {proposal_id} was edited when accepted, so the test doesn't match the code.")
-        proposed = dict(proposal.proposed or {})
-        if not all(f in applied for f in proposed):
-            raise DecisionConflict(f"Proposal {proposal_id} was only partly accepted, so the test doesn't match the code.")
+        mismatch = test_mismatch(db, proposal)
+        if mismatch is not None:
+            raise DecisionConflict(mismatch)
         code = db.get(Code, proposal.code_id)
-        current = _base(db, code)
-        if any(current[f] != applied[f] for f in CODE_FIELDS + RULE_FIELDS if f in applied):
-            raise DecisionConflict(f"Code {code.id} has changed since proposal {proposal_id} was accepted.")
         written = _write_test_calls(db, proposal, code, "proposed_p")
         if dry_run:
             db.rollback()

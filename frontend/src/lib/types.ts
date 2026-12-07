@@ -429,6 +429,13 @@ export interface BulkState {
   complete: boolean;
 }
 
+export interface AgreementCurrent {
+  n: number;
+  percent_match: number | null;
+  kappa: number | null;
+  skipped: number;
+}
+
 export interface BulkOverviewEntry {
   state: BulkStateName;
   /** Computed only while locked, ready or stale; false otherwise. */
@@ -440,8 +447,13 @@ export interface BulkOverviewEntry {
   totals: BulkTotals | null;
   /** Counts toward unlock, from `unlock_status`: either path unlocks. */
   unlock: { judged_since_refinement: number; needed: number; streak: number; streak_needed: number };
-  /** Agreement over verdicts since the last change to the code; null percent when `n` is 0. */
+  /** Agreement over verdicts since the last change to the code (drives the agreement warning);
+   * null percent when `n` is 0. */
   agreement: { n: number; percent_match: number | null };
+  /** Agreement on the current version, shown in the header and the code list: each
+   * non-facilitator highlight's latest verdict against Jev's call under the current version;
+   * `skipped` counts verdicts whose only Jev call predates it. Null percent and kappa when `n` is 0. */
+  agreement_current: AgreementCurrent;
   /** Non-facilitator highlights whose final is yes. */
   tags: number;
   /** The non-facilitator corpus. */

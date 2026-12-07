@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { api, errorDetail } from "../lib/api";
+import { agreementTitle } from "../lib/agreement";
 import { stageOf } from "../lib/stage";
 import type { BulkOverview, BulkOverviewEntry, Codebook, CodeEdit, CodeOut } from "../lib/types";
 import { CountPill, StatusDot, UnlockDots } from "./CodeStatus";
@@ -123,10 +124,11 @@ function CountCell({ entry }: { entry: BulkOverviewEntry }) {
 }
 
 function AgreementCell({ entry }: { entry: BulkOverviewEntry }) {
-  const { n, percent_match } = entry.agreement;
+  const agreement = entry.agreement_current;
+  const { n, percent_match } = agreement;
   return (
-    <span className="cl-pct" title={`${n} ${n === 1 ? "verdict" : "verdicts"} since the last change`}>
-      {percent_match === null ? "—" : `${Math.round(percent_match * 100)}%`}
+    <span className="cl-pct" title={agreementTitle(agreement)}>
+      {n === 0 || percent_match === null ? "—" : `${Math.round(percent_match * 100)}%`}
     </span>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { api, errorDetail } from "../lib/api";
+import { agreementTitle } from "../lib/agreement";
 import type { CodeStage } from "../lib/stage";
 import type { BulkOverviewEntry, BulkStateName, BulkUnlock, CodeEdit, CodeOut, CodeVersion, RunStatus } from "../lib/types";
 import InlineEdit from "./InlineEdit";
@@ -205,8 +206,8 @@ export default function CodeHeader({
   const rescoring = anyRunning && forCode && run?.summary?.rescore_of != null;
   const sampling = anyRunning && forCode && run?.summary?.kind === "sample" && run.summary.rescore_of == null;
 
-  const agreement = overview.agreement;
-  const pct = agreement.percent_match;
+  const agreement = overview.agreement_current;
+  const pct = agreement.n > 0 ? agreement.percent_match : null;
   const fmt = (x: number) => x.toLocaleString();
 
   const startBulk = () =>
@@ -327,9 +328,9 @@ export default function CodeHeader({
             onSave={(v) => save({ name: v.trim() })}
           />
           <div className="ch-sub">
-            <span className="ch-item" title={`${agreement.n} ${agreement.n === 1 ? "verdict" : "verdicts"} since the last change`}>
+            <span className="ch-item" title={agreementTitle(agreement)}>
               {pct === null ? (
-                "No verdicts since the last change"
+                "No verdicts to compare with Jev yet"
               ) : (
                 <>
                   <b>{Math.round(pct * 100)}%</b> agreement with Jev
