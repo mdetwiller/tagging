@@ -65,7 +65,7 @@ export function TaggedCorrections({ codeId, threshold, onRowChanged, onDismissed
       {rows === null && !error && <p className="muted">Loading…</p>}
       {rows?.length === 0 && <p className="muted">No corrections left</p>}
       {rows?.map((row) => (
-        <div key={row.highlight_id} className="tray-row">
+        <div key={row.highlight_id} className="correction-row">
           <div className="eyebrow">
             You said: {youSaid(row)} · {jevSaid(row, threshold)}
           </div>

@@ -347,7 +347,7 @@ export default function ReviewPane({
           onToggleCorrections={() => setShowCorrections((open) => !open)}
           correctionsOpen={!deckStage && showCorrections}
           corrections={
-            <div ref={correctionsRef}>
+            <div ref={correctionsRef} className="corrections-anchor">
               <TaggedCorrections
                 codeId={codeId}
                 threshold={code.threshold}

@@ -78,7 +78,9 @@ the tester's first screen.
    below the threshold. Judge at least one in each band and one below the threshold.
 7. **Mark complete.** "Mark complete" records the spot-check and moves the code to Finished.
    A later verdict that overturns Jev's bulk call counts as a correction; at 5 corrections the
-   code shows an amber flag, and "N corrections waiting" under the list opens them.
+   code shows an amber flag. "N corrections waiting" under the list opens one line per finished
+   code with corrections ("Civic life · 3"); clicking a line opens that code's corrections in
+   its header, where you rejudge them.
 
 Editing a code's name, definition or rules (in its header, or by accepting a proposal) puts a
 tagged code back to Reviewing and marks its bulk tags out of date. "Retire" in the code list

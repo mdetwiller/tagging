@@ -919,6 +919,20 @@ button.cl-group {
   text-align: left;
 }
 
+.correction-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0;
+  border-top: 1px solid #eee;
+  font-size: 13px;
+}
+
+/* Keeps the "⚑ N corrections" line above the panel on screen when the panel is scrolled to. */
+.corrections-anchor {
+  scroll-margin-top: 48px;
+}
+
 .eyebrow {
   font-size: 11px;
   color: #777;
