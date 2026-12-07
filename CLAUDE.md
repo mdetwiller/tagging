@@ -22,6 +22,7 @@ Hosted mode (`DATABASE_URL` set, see §2) runs the same app for several testers,
 | Setup (backend) | `cd backend && python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt` (`requirements.txt` is the runtime set; `requirements-dev.txt` adds pytest) |
 | Setup (frontend) | `cd frontend && npm install` |
 | Run backend | `cd backend && .venv/bin/uvicorn app.main:app --port 8010` (no `--reload`; `GET /health` returns `{"ok":true,"hosted":false}`, and `"hosted":true` only when `DATABASE_URL` is set) |
+| Container | `docker build -t tagging-api backend`; run with `docker run -p 8010:8010 -e DATABASE_URL=... -e SESSION_SECRET=... [-e FORWARDED_ALLOW_IPS=<proxy ip>] tagging-api` (hosted mode, one worker, non-root; `FORWARDED_ALLOW_IPS` defaults to `127.0.0.1`; no `.env` or data in the image) |
 | Stop backend | `lsof -ti tcp:8010 -sTCP:LISTEN \| xargs kill` (stop by port, because `--reload` workers orphan and don't show as uvicorn; `-sTCP:LISTEN` matters, because without it the Claude app's browser connection to the backend is listed too and gets killed) |
 | Run frontend | `cd frontend && npm run dev`, then open http://localhost:5176 |
 | Test | `cd backend && .venv/bin/python -m pytest -q` (457 passed, 26 skipped, about 25 s; the 25 extra skips are Postgres-only tests in `tests/test_tenant.py`, `tests/test_embeddings_hosted.py`, `tests/test_workspaces.py` and `tests/test_auth.py`) |
