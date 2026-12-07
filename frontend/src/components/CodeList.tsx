@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { api, errorDetail } from "../lib/api";
 import { agreementTitle } from "../lib/agreement";
 import { stageOf } from "../lib/stage";
+import { scopedKey } from "../lib/storage";
 import type { BulkOverview, BulkOverviewEntry, Codebook, CodeEdit, CodeOut } from "../lib/types";
 import { CountPill, StatusDot, UnlockDots } from "./CodeStatus";
 import CorrectionsTray from "./CorrectionsTray";
@@ -21,7 +22,7 @@ const FINISHED_OPEN_KEY = "tagging.finishedOpen";
 
 function readFinishedOpen(): boolean {
   try {
-    return localStorage.getItem(FINISHED_OPEN_KEY) === "1";
+    return localStorage.getItem(scopedKey(FINISHED_OPEN_KEY)) === "1";
   } catch {
     return false;
   }
@@ -29,7 +30,7 @@ function readFinishedOpen(): boolean {
 
 function writeFinishedOpen(on: boolean): void {
   try {
-    localStorage.setItem(FINISHED_OPEN_KEY, on ? "1" : "0");
+    localStorage.setItem(scopedKey(FINISHED_OPEN_KEY), on ? "1" : "0");
   } catch {
     // Storage may be blocked; the toggle still works for this page load.
   }

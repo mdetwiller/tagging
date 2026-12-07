@@ -28,17 +28,35 @@ import type {
   ScoreStarted,
   SpotCheck,
 } from "./types";
+import { clearSignIn, readToken, type Tester } from "./storage";
 
-// Fixed: the backend's CORS allows only http://localhost:5176, and there is no Vite proxy.
-export const BASE = "http://localhost:8010";
+// The backend's CORS allows only its configured origins (http://localhost:5176 locally), and there is no Vite proxy.
+export const BASE: string = import.meta.env.VITE_API_BASE || "http://localhost:8010";
+
+export const UNAUTHORIZED_EVENT = "tagging:unauthorized";
+
+function lostSignIn(): void {
+  clearSignIn();
+  window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+}
+
+function authHeaders(): Record<string, string> {
+  const token = readToken();
+  return token ? { authorization: `Bearer ${token}` } : {};
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
-    headers: init?.body && !(init.body instanceof FormData) ? { "content-type": "application/json" } : undefined,
     ...init,
+    headers: {
+      ...(init?.body && !(init.body instanceof FormData) ? { "content-type": "application/json" } : {}),
+      ...authHeaders(),
+    },
   });
   if (!res.ok) {
     const text = await res.text();
+    // A wrong access code is a 401 too, but it is not a lost sign-in.
+    if (res.status === 401 && path !== "/session") lostSignIn();
     throw new Error(`${res.status} ${path}: ${text}`);
   }
   if (res.status === 204) return undefined as T;
@@ -73,6 +91,10 @@ export function errorStatus(err: unknown): number | null {
 }
 
 export const api = {
+  health: () => request<{ ok: boolean; hosted: boolean }>("/health"),
+  login: (code: string) =>
+    request<{ token: string; tester: Tester }>("/session", { method: "POST", body: JSON.stringify({ code }) }),
+  me: () => request<Tester>("/session/me"),
   importCodebook: (file: File) => {
     const form = new FormData();
     form.append("file", file);
@@ -178,5 +200,19 @@ export const api = {
   dismissProposal: (id: number) => request<Proposal>(`/proposals/${id}/dismiss`, { method: "POST" }),
   rollbackProposal: (id: number) => request<Proposal>(`/proposals/${id}/rollback`, { method: "POST" }),
 
-  exportUrl: () => `${BASE}/export`,
+  /** Saves GET /export as tagging-export.json; a fetch, so the sign-in header goes with it. */
+  downloadExport: async (): Promise<void> => {
+    const res = await fetch(`${BASE}/export`, { headers: authHeaders() });
+    if (!res.ok) {
+      const text = await res.text();
+      if (res.status === 401) lostSignIn();
+      throw new Error(`${res.status} /export: ${text}`);
+    }
+    const url = URL.createObjectURL(await res.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "tagging-export.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  },
 };
