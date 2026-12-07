@@ -76,3 +76,43 @@ def _no_live_embeddings(monkeypatch):
         raise RuntimeError("Tests never call the live embeddings API; fake embeddings.OpenAIEmbeddingClient.")
 
     monkeypatch.setattr(embeddings, "OpenAIEmbeddingClient", refuse)
+
+
+@pytest.fixture
+def ws(monkeypatch):
+    """Stand-ins for the admin and cortico schemas and a uniquely named app role, so nothing
+    collides with a real setup. Everything the test made is dropped afterwards. Postgres only."""
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+
+    from app.models_admin import SharedNames
+    from app.services import workspaces
+
+    suffix = secrets.token_hex(4)
+    role, password = f"tagging_app_{suffix}", secrets.token_hex(12)
+    names = SharedNames(admin=f"adm_{suffix}", cortico=f"cor_{suffix}", app_role=role)
+    monkeypatch.setattr(workspaces, "DEFAULT_NAMES", names)
+    engine = create_engine(_PG_URL)
+    app_engines: list = []
+
+    def app_engine(**kwargs):
+        url = make_url(_PG_URL).set(username=role, password=password)
+        engine_ = create_engine(url, **kwargs)
+        app_engines.append(engine_)
+        return engine_
+
+    workspaces.setup_database(engine, role, password)
+    try:
+        yield engine, names, role, app_engine
+    finally:
+        for engine_ in app_engines:
+            engine_.dispose()
+        with engine.begin() as conn:
+            tester_schemas = conn.execute(text(f'SELECT schema_name FROM "{names.admin}".tester')).scalars().all()
+            for schema in tester_schemas:
+                conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+            conn.execute(text(f'DROP SCHEMA "{names.admin}" CASCADE'))
+            conn.execute(text(f'DROP SCHEMA "{names.cortico}" CASCADE'))
+            conn.execute(text(f'DROP OWNED BY "{role}"'))
+            conn.execute(text(f'DROP ROLE "{role}"'))
+        engine.dispose()

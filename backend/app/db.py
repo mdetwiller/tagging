@@ -64,22 +64,31 @@ def set_search_path(connection, schema: str) -> None:
     connection.execute(text(f'SET LOCAL search_path TO "{check_schema_name(schema)}", public'))
 
 
+def _tester_schema() -> str | None:
+    """The current tester schema; in hosted mode a session must never fall back to `public`."""
+    schema = current_schema.get()
+    if schema is None and get_config().hosted:
+        raise RuntimeError("no tester schema is set for this hosted session")
+    return schema
+
+
 def _is_postgres(connection) -> bool:
     return connection.dialect.name == "postgresql"
 
 
 @event.listens_for(TaggingSession, "after_begin")
 def _tagging_search_path(_session, _transaction, connection):
+    schema = _tester_schema()
     if not _is_postgres(connection):
         return
-    schema = current_schema.get() or pg_test_schema()
+    schema = schema or pg_test_schema()
     if schema:
         set_search_path(connection, schema)
 
 
 @event.listens_for(CorticoSession, "after_begin")
 def _cortico_search_path(_session, _transaction, connection):
-    schema = current_schema.get()
+    schema = _tester_schema()
     if schema and _is_postgres(connection):
         set_search_path(connection, schema)
         connection.execute(text("SET LOCAL transaction_read_only = on"))

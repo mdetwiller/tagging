@@ -10,15 +10,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from sqlalchemy import create_engine, func, select, text
-from sqlalchemy.engine import make_url
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 from app import main
 from app.config import get_config
 from app.db import CorticoSession, TaggingSession
 from app.models import Code, Codebook, HighlightMark, SearchRun
-from app.models_admin import SharedNames
 from app.models_cortico import Highlight
 from app.services import workspaces
 
@@ -31,40 +29,6 @@ CODE_ALPHABET = set("ABCDEFGHJKMNPQRSTUVWXYZ23456789")
 
 def _fixture(name: str) -> dict:
     return json.loads((FIXTURES / name).read_text())
-
-
-@pytest.fixture
-def ws(monkeypatch):
-    """Stand-ins for the admin and cortico schemas and a uniquely named app role, so nothing
-    collides with a real setup. Everything the test made is dropped afterwards."""
-    suffix = secrets.token_hex(4)
-    role, password = f"tagging_app_{suffix}", secrets.token_hex(12)
-    names = SharedNames(admin=f"adm_{suffix}", cortico=f"cor_{suffix}", app_role=role)
-    monkeypatch.setattr(workspaces, "DEFAULT_NAMES", names)
-    engine = create_engine(PG_URL)
-    app_engines: list = []
-
-    def app_engine():
-        url = make_url(PG_URL).set(username=role, password=password)
-        engine_ = create_engine(url)
-        app_engines.append(engine_)
-        return engine_
-
-    workspaces.setup_database(engine, role, password)
-    try:
-        yield engine, names, role, app_engine
-    finally:
-        for engine_ in app_engines:
-            engine_.dispose()
-        with engine.begin() as conn:
-            tester_schemas = conn.execute(text(f'SELECT schema_name FROM "{names.admin}".tester')).scalars().all()
-            for schema in tester_schemas:
-                conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
-            conn.execute(text(f'DROP SCHEMA "{names.admin}" CASCADE'))
-            conn.execute(text(f'DROP SCHEMA "{names.cortico}" CASCADE'))
-            conn.execute(text(f'DROP OWNED BY "{role}"'))
-            conn.execute(text(f'DROP ROLE "{role}"'))
-        engine.dispose()
 
 
 def _label(name: str) -> str:
@@ -293,6 +257,7 @@ def test_startup_fails_orphans_per_tester(ws, monkeypatch):
 
     hosted = get_config().model_copy(update={"database_url": "postgresql+psycopg://hosted.invalid/x"})
     monkeypatch.setattr(main, "get_config", lambda: hosted)
+    monkeypatch.setenv("SESSION_SECRET", secrets.token_hex(16))
     monkeypatch.setattr(main, "create_tagging_tables", lambda: pytest.fail("hosted startup ran create_all"))
 
     async def start():

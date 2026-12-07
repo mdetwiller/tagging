@@ -339,6 +339,15 @@ def find_tester(engine: Engine, code: str) -> Tester | None:
         return tester
 
 
+def find_tester_by_id(engine: Engine, tester_id: int) -> Tester | None:
+    """The tester with this id, unless disabled."""
+    with _admin_session(engine) as db:
+        tester = db.scalars(select(Tester).where(Tester.id == tester_id, Tester.disabled_at.is_(None))).first()
+        if tester is not None:
+            db.expunge(tester)
+        return tester
+
+
 def active_tester_schemas(engine: Engine) -> list[str]:
     with _admin_session(engine) as db:
         schemas = db.scalars(select(Tester.schema_name).where(Tester.disabled_at.is_(None)).order_by(Tester.id))

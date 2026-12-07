@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..auth import researcher_only
 from ..db import get_tagging_db
 from ..models import Code, CodeExemplar, Codebook, Coding
 from ..schemas import CodeEdit, FamilyNoteRequest, NewCode, NewVersion
@@ -20,7 +21,7 @@ codes_router = APIRouter(prefix="/codes", tags=["codes"])
 versions_router = APIRouter(prefix="/codebook_versions", tags=["codebook versions"])
 
 
-@router.post("/import")
+@router.post("/import", dependencies=[Depends(researcher_only)])
 async def import_codebook(
     file: UploadFile = File(...), db: Session = Depends(get_tagging_db)
 ) -> dict:
