@@ -2,7 +2,9 @@
  * localStorage so the count survives leaving the code and reloading the page. Only "Check for
  * drift" clears it. */
 
-const key = (codeId: number) => `tagging.session.${codeId}`;
+import { scopedKey } from "./storage";
+
+const key = (codeId: number) => scopedKey(`tagging.session.${codeId}`);
 
 export function sessionIds(codeId: number): Set<number> {
   try {

@@ -64,7 +64,8 @@ def test_add_code_rejects_bad_input(client, book):
 
 
 def test_save_list_and_restore(client, book):
-    rules.set_rules(TaggingSession(), book["P"], ["inc"], [], source="user")
+    with TaggingSession() as s:
+        rules.set_rules(s, book["P"], ["inc"], [], source="user")
     res = client.post("/codebook_versions", json={"name": "baseline"})
     assert res.status_code == 201 and res.json()["code_count"] == 3
     vid = res.json()["id"]
@@ -77,7 +78,8 @@ def test_save_list_and_restore(client, book):
     client.patch(f"/codes/{book['C']}", json={"parent_code_id": None})
     client.patch(f"/codes/{book['Q']}", json={"status": "RETIRED"})
     added = client.post("/codes", json={"name": "Added"}).json()["id"]
-    rules.set_rules(TaggingSession(), book["P"], ["changed"], ["x"], source="user")
+    with TaggingSession() as s:
+        rules.set_rules(s, book["P"], ["changed"], ["x"], source="user")
 
     diff = {d["code_id"]: d for d in client.get(f"/codebook_versions/{vid}/diff").json()}
     assert diff[added]["kind"] == "retire_added"

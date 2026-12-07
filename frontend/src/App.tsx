@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, errorDetail, errorStatus } from "./lib/api";
+import { api, errorDetail, errorStatus, UNAUTHORIZED_EVENT } from "./lib/api";
+import { clearSignIn, readTester, readToken, saveSignIn, type Tester } from "./lib/storage";
 import type { BulkOverview, Codebook, CodeOut, DriftSpend, EmbeddingStatus, Proposal, RunOverview } from "./lib/types";
 import { useRun } from "./lib/useRun";
 import SetupPanel from "./components/SetupPanel";
@@ -7,6 +8,7 @@ import RunControls from "./components/RunControls";
 import CodeList from "./components/CodeList";
 import ReviewPane from "./components/ReviewPane";
 import GettingStarted from "./components/GettingStarted";
+import AccessCode from "./components/AccessCode";
 import type { DriftState } from "./components/ProposalPanel";
 
 function findCode(codes: CodeOut[], id: number | null): CodeOut | null {
@@ -20,6 +22,62 @@ function findCode(codes: CodeOut[], id: number | null): CodeOut | null {
 }
 
 export default function App() {
+  // undefined until GET /health answers; a backend that can't be reached is treated as local, so
+  // the workspace shows its usual load errors.
+  const [hosted, setHosted] = useState<boolean | undefined>(undefined);
+  const [tester, setTester] = useState<Tester | null>(() => (readToken() ? readTester() : null));
+
+  useEffect(() => {
+    api.health().then(
+      (h) => {
+        // A local backend never signs anyone in, so a leftover sign-in must not scope keys.
+        if (!h.hosted) {
+          clearSignIn();
+          setTester(null);
+        }
+        setHosted(h.hosted);
+      },
+      () => setHosted(false)
+    );
+    const onUnauthorized = () => setTester(null);
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, []);
+
+  // Keeps the stored label current; a stale token comes back 401, which signs out.
+  useEffect(() => {
+    if (!hosted) return;
+    const token = readToken();
+    if (!token) return;
+    api.me().then(
+      (me) => {
+        if (readToken() !== token) return;
+        saveSignIn(token, me);
+        setTester((prev) => (prev?.id === me.id && prev.label === me.label ? prev : me));
+      },
+      () => undefined
+    );
+  }, [hosted]);
+
+  const signOut = useCallback(() => {
+    clearSignIn();
+    setTester(null);
+  }, []);
+
+  if (hosted === undefined) return null;
+  if (hosted && !tester) return <AccessCode onSignedIn={setTester} />;
+  return <Workspace key={hosted && tester ? tester.id : "local"} tester={hosted ? tester : null} onSignOut={signOut} />;
+}
+
+interface WorkspaceProps {
+  /** The signed-in tester in hosted mode; null locally. */
+  tester: Tester | null;
+  onSignOut: () => void;
+}
+
+function Workspace({ tester, onSignOut }: WorkspaceProps) {
+  const hosted = tester !== null;
+  const [exportError, setExportError] = useState<string | null>(null);
   // undefined while loading; null when no codebook has been imported.
   const [codebook, setCodebook] = useState<Codebook | null | undefined>(undefined);
   const [embedding, setEmbedding] = useState<EmbeddingStatus | null>(null);
@@ -232,10 +290,17 @@ export default function App() {
       <aside className="sidebar">
         <div className="app-header">
           <h1>Tagging</h1>
-          <a className="export-link" href={api.exportUrl()} download>
+          <button
+            className="link export-link"
+            onClick={() => {
+              setExportError(null);
+              api.downloadExport().catch((err) => setExportError(errorDetail(err)));
+            }}
+          >
             Export
-          </a>
+          </button>
         </div>
+        {exportError && <p className="error">Export failed: {exportError}</p>}
         {loadError && <p className="error">Could not reach the backend: {loadError}</p>}
         <RunControls run={run} pollError={runError} codeNames={codeNames} />
         {codebook === undefined && <p className="muted">Loading codebook…</p>}
@@ -249,41 +314,50 @@ export default function App() {
             onOpenCorrections={openCorrections}
           />
         )}
-        <div className="researcher">
-          <button
-            className="link researcher-toggle"
-            aria-expanded={researcherOpen}
-            onClick={() => setResearcherOpen((o) => !o)}
-          >
-            Researcher setup
-          </button>
-          {researcherOpen && (
-            <>
-              <SetupPanel
-                codebook={codebook ?? null}
-                embedding={embedding}
-                onChanged={refreshAll}
-                onClose={setupIncomplete ? null : () => setResearcherOpen(false)}
-              />
-              {spend && (
-                <p className="muted drift-spend">
-                  Drift tokens today: {spend.today_tokens.toLocaleString()} of {spend.cap_tokens.toLocaleString()}
-                </p>
-              )}
-              {codebook && (
-                <button
-                  className="link"
-                  onClick={() => {
-                    setGettingStartedForced(true);
-                    setSelectedCodeId(null);
-                  }}
-                >
-                  Show Getting started
-                </button>
-              )}
-            </>
-          )}
-        </div>
+        {hosted ? (
+          <div className="tester-line">
+            <span>{tester.label}</span>
+            <button className="link" onClick={onSignOut}>
+              Sign out
+            </button>
+          </div>
+        ) : (
+          <div className="researcher">
+            <button
+              className="link researcher-toggle"
+              aria-expanded={researcherOpen}
+              onClick={() => setResearcherOpen((o) => !o)}
+            >
+              Researcher setup
+            </button>
+            {researcherOpen && (
+              <>
+                <SetupPanel
+                  codebook={codebook ?? null}
+                  embedding={embedding}
+                  onChanged={refreshAll}
+                  onClose={setupIncomplete ? null : () => setResearcherOpen(false)}
+                />
+                {spend && (
+                  <p className="muted drift-spend">
+                    Drift tokens today: {spend.today_tokens.toLocaleString()} of {spend.cap_tokens.toLocaleString()}
+                  </p>
+                )}
+                {codebook && (
+                  <button
+                    className="link"
+                    onClick={() => {
+                      setGettingStartedForced(true);
+                      setSelectedCodeId(null);
+                    }}
+                  >
+                    Show Getting started
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </aside>
       <main className="main">
         {showGettingStarted ? (
@@ -319,7 +393,7 @@ export default function App() {
             correctionsSeq={correctionsOpen?.codeId === selected.id ? correctionsOpen.seq : 0}
           />
         ) : (
-          <p className="placeholder">Select a code</p>
+          <p className="placeholder">{hosted && codebook === null ? "This workspace has no codebook yet" : "Select a code"}</p>
         )}
       </main>
     </div>

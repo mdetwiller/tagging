@@ -16,6 +16,7 @@ from ..db import CorticoSession, TaggingSession
 from ..models import Code, CodeRevision, Coding, DriftProposal, ProposalScore
 from ..models_cortico import Highlight
 from ..schemas import CodeEdit
+from ..tenant import start_thread, tenant_key
 from . import bulk_state, judgments, marks, rules, search_run
 from .codebook_edit import CodeNotFound, edit_code
 from .export import _iso
@@ -501,7 +502,7 @@ def proposals_for(db: Session, code_id: int) -> list[DriftProposal]:
 # "Test with Jev": re-score a proposal against the code's human-judged highlights.
 
 CUR, NEW = "cur", "new"
-_score_threads: dict[int, threading.Thread] = {}
+_score_threads: dict[tuple[str, int], threading.Thread] = {}
 
 
 class ProposalNotFound(LookupError):
@@ -694,7 +695,7 @@ def start_score(proposal_id: int) -> None:
     """Marks a suggested proposal's score running and runs it on a daemon thread with its own
     sessions. Raises ProposalNotFound, or ScoreConflict when the proposal is not suggested, its
     code is not active, or any Jev job (search run or score) is running."""
-    with search_run._start_lock:
+    with search_run._lock():
         with TaggingSession() as db_t:
             proposal = get_proposal(db_t, proposal_id)
             if proposal.status != "suggested":
@@ -709,11 +710,9 @@ def start_score(proposal_id: int) -> None:
                 raise ScoreConflict(str(exc)) from exc
             proposal.score_status, proposal.score_summary = "running", None
             db_t.commit()
-        thread = threading.Thread(
-            target=_score_background, args=(proposal_id,), daemon=True, name=f"proposal-score-{proposal_id}"
+        _score_threads[(tenant_key(), proposal_id)] = start_thread(
+            _score_background, args=(proposal_id,), name=f"proposal-score-{proposal_id}"
         )
-        _score_threads[proposal_id] = thread
-        thread.start()
 
 
 def _score_background(proposal_id: int) -> None:
@@ -743,7 +742,7 @@ def _fail_if_running(proposal_id: int, error: str) -> None:
 
 
 def join_score(proposal_id: int, timeout: float | None = None) -> None:
-    thread = _score_threads.get(proposal_id)
+    thread = _score_threads.get((tenant_key(), proposal_id))
     if thread is not None:
         thread.join(timeout)
 
@@ -751,7 +750,7 @@ def join_score(proposal_id: int, timeout: float | None = None) -> None:
 def fail_orphaned_scores(db_t: Session) -> None:
     """Scores left `running` by a stopped server have no thread; mark them failed."""
     for proposal in db_t.scalars(select(DriftProposal).where(DriftProposal.score_status == "running")):
-        thread = _score_threads.get(proposal.id)
+        thread = _score_threads.get((tenant_key(), proposal.id))
         if thread is not None and thread.is_alive():
             continue
         proposal.score_status = "failed"
@@ -922,7 +921,7 @@ def backfill_test_calls(db: Session, proposal_id: int, dry_run: bool = False) ->
     proposal was accepted unedited with every proposed part, its test finished, nothing was
     written for it yet, and the code still has the values it applied. Returns the rows written
     (or that would be, with dry_run)."""
-    with search_run._start_lock:
+    with search_run._lock():
         proposal = get_proposal(db, proposal_id)
         applied = dict(proposal.applied or {})
         if proposal.status != "accepted":
@@ -945,7 +944,7 @@ def backfill_test_calls(db: Session, proposal_id: int, dry_run: bool = False) ->
 def accept(db: Session, proposal_id: int, parts: list[str], values: dict | None = None) -> DriftProposal:
     """Applies the accepted parts of a suggested proposal, with the researcher's `values`
     winning over `proposed`. Everything is checked before anything is written."""
-    with search_run._start_lock:  # a score cannot start on this proposal mid-accept
+    with search_run._lock():  # a score cannot start on this proposal mid-accept
         proposal = get_proposal(db, proposal_id)
         code = db.get(Code, proposal.code_id)
         if code.status != "ACTIVE":
@@ -997,7 +996,7 @@ def accept(db: Session, proposal_id: int, parts: list[str], values: dict | None 
 
 
 def dismiss(db: Session, proposal_id: int) -> DriftProposal:
-    with search_run._start_lock:  # a score cannot start on this proposal mid-dismiss
+    with search_run._lock():  # a score cannot start on this proposal mid-dismiss
         proposal = get_proposal(db, proposal_id)
         if proposal.status != "suggested":
             raise DecisionConflict(f"Proposal {proposal_id} is {proposal.status}; only a suggested proposal can be dismissed.")
@@ -1013,7 +1012,7 @@ def dismiss(db: Session, proposal_id: int) -> DriftProposal:
 def rollback(db: Session, proposal_id: int) -> DriftProposal:
     """Restores the `base` values of the code's newest accepted proposal, provided nothing
     the proposal applied has been changed since."""
-    with search_run._start_lock:  # a score of this code cannot start mid-rollback
+    with search_run._lock():  # a score of this code cannot start mid-rollback
         proposal = get_proposal(db, proposal_id)
         newest = db.scalars(
             select(DriftProposal)

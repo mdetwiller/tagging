@@ -7,7 +7,7 @@ from sqlalchemy import func, inspect, select, text
 from sqlalchemy.exc import OperationalError
 
 from app.config import TAGGING_DIR, get_config, read_env_var
-from app.db import CorticoSession, tagging_engine
+from app.db import CorticoSession, pg_test_schema, tagging_engine
 from app.main import app
 from app.models_cortico import Conversation, Highlight
 
@@ -25,7 +25,7 @@ TAGGING_TABLES = {
 
 def test_health():
     with TestClient(app) as client:
-        assert client.get("/health").json() == {"ok": True}
+        assert client.get("/health").json() == {"ok": True, "hosted": False}
 
 
 def test_snapshot_refuses_writes():
@@ -56,7 +56,7 @@ def test_snapshot_has_highlights():
 
 
 def test_tagging_tables_created():
-    assert TAGGING_TABLES <= set(inspect(tagging_engine).get_table_names())
+    assert TAGGING_TABLES <= set(inspect(tagging_engine).get_table_names(schema=pg_test_schema()))
 
 
 def test_tagging_db_is_temp():

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, errorDetail, errorStatus } from "../lib/api";
+import { scopedKey } from "../lib/storage";
 import type { FamilyNote as FamilyNoteData } from "../lib/types";
 
 interface Props {
@@ -18,7 +19,7 @@ interface Draft {
   base_updated_at: string | null;
 }
 
-const draftKey = (codeId: number) => `tagging.familyNoteDraft.${codeId}`;
+const draftKey = (codeId: number) => scopedKey(`tagging.familyNoteDraft.${codeId}`);
 
 function readDraft(codeId: number): Draft | null {
   try {
