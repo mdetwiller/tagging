@@ -176,8 +176,8 @@ CORS allows the Vercel production domain (and `http://localhost:5176` for local 
   `cortico.embedding_blob`, and shared by all workspaces. Find-more ranks only the tester's assigned
   highlights.
 - Code vectors are per workspace (each tester's code text differs). They are stored in the
-  tester's schema in a new table (builder names it, checked against `db/schema.sql` and the
-  Cortico names), not on local disk. The automatic re-embed after an edit stays.
+  tester's schema in a new table, `embedding_blob` (row `"codes"`; the name is free in
+  `db/schema.sql` and the Cortico names), not on local disk. The automatic re-embed after an edit stays.
 - The drift daily token cap (`drift.daily_token_cap`) applies per tester, as it naturally
   does per schema.
 - Testers start Jev runs and drift drafts themselves; that is the purpose. The "ask the user

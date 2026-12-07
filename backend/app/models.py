@@ -2,7 +2,18 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+)
 
 from .db import Base
 
@@ -228,3 +239,17 @@ class CodeCompletion(Base):
     bulk_run_id = Column(Integer, ForeignKey("search_run.id"))
     created_by = Column(Integer, nullable=False)
     created_at = Column(DateTime, nullable=False, default=_now)
+
+
+class EmbeddingBlob(Base):
+    """Hosted mode's embedding vectors, one row per kind: "codes" in each tester schema,
+    "highlights" in the shared cortico.embedding_blob. vectors is float32, row-major, one row
+    per entry of ids, in that order."""
+
+    __tablename__ = "embedding_blob"
+
+    kind = Column(String, primary_key=True)
+    ids = Column(JSON, nullable=False)
+    vectors = Column(LargeBinary, nullable=False)
+    dim = Column(Integer, nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=_now)

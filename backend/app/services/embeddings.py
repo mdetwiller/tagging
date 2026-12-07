@@ -6,11 +6,12 @@ import os
 from typing import Protocol
 
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import MetaData, select
 from sqlalchemy.orm import Session
 
 from ..config import get_config
-from ..models import Code, CodeExemplar, Codebook
+from ..db import CorticoSession, TaggingSession
+from ..models import Code, CodeExemplar, Codebook, EmbeddingBlob, _now
 from ..models_cortico import Highlight
 from ..tenant import tenant_key
 
@@ -23,6 +24,16 @@ HIGHLIGHTS = ("highlights.npy", "highlight_ids.json")
 CODES = ("codes.npy", "code_ids.json")
 
 log = logging.getLogger(__name__)
+
+# Hosted mode keeps each kind in one EmbeddingBlob row: codes in the tester's schema, highlights
+# in the shared schema, which the app only reads.
+SHARED_SCHEMA = "cortico"
+_DB_KIND = {HIGHLIGHTS: "highlights", CODES: "codes"}
+_shared_blob = EmbeddingBlob.__table__.to_metadata(MetaData(), schema="cortico")
+
+
+def _use_db_storage() -> bool:
+    return get_config().hosted
 
 
 class EmbeddingClient(Protocol):
@@ -66,41 +77,99 @@ class OpenAIEmbeddingClient:
         return vectors, tokens
 
 
-# Keyed by (tenant_key(), kind), so testers never share loaded vectors.
+# Code vectors are cached per tester. Hosted highlight vectors are one shared copy, cached once.
+# Local mode keeps a copy per tester key, though every tester there reads the same files.
 _cache: dict[tuple[str, tuple[str, str]], tuple[list[int], np.ndarray]] = {}
+
+
+def _empty() -> tuple[list[int], np.ndarray]:
+    return [], np.zeros((0, 0), dtype=np.float32)
 
 
 def clear_cache() -> None:
     _cache.clear()
 
 
+def _cache_key(kind: tuple[str, str]) -> tuple[str, tuple[str, str]]:
+    if kind == HIGHLIGHTS and _use_db_storage():
+        return (SHARED_SCHEMA, kind)
+    return (tenant_key(), kind)
+
+
 def _load(kind: tuple[str, str]) -> tuple[list[int], np.ndarray]:
-    cached = _cache.get((tenant_key(), kind))
+    key = _cache_key(kind)
+    cached = _cache.get(key)
     if cached is not None:
         return cached
+    ids, vectors = _load_db(kind) if _use_db_storage() else _load_file(kind)
+    if ids:
+        _cache[key] = (ids, vectors)
+    return ids, vectors
+
+
+def _load_db(kind: tuple[str, str]) -> tuple[list[int], np.ndarray]:
+    if kind == HIGHLIGHTS:
+        with CorticoSession() as db_c:
+            row = db_c.execute(
+                select(_shared_blob).where(_shared_blob.c.kind == _DB_KIND[kind]),
+                execution_options={"schema_translate_map": {"cortico": SHARED_SCHEMA}},
+            ).first()
+    else:
+        with TaggingSession() as db_t:
+            row = db_t.get(EmbeddingBlob, _DB_KIND[kind])
+    if row is None:
+        return _empty()
+    ids = [int(i) for i in row.ids]
+    return ids, np.frombuffer(row.vectors, dtype=np.float32).reshape(len(ids), row.dim)
+
+
+def _load_file(kind: tuple[str, str]) -> tuple[list[int], np.ndarray]:
     directory = get_config().embeddings.dir_abspath
     vec_path, ids_path = directory / kind[0], directory / kind[1]
     if not vec_path.exists() or not ids_path.exists():
-        return [], np.zeros((0, 0), dtype=np.float32)
+        return _empty()
     ids = json.loads(ids_path.read_text())
     vectors = np.load(vec_path)
     if len(ids) != vectors.shape[0]:
         # A crash between the two renames in _save; the next embed_all redoes the pair.
-        return [], np.zeros((0, 0), dtype=np.float32)
-    _cache[(tenant_key(), kind)] = (ids, vectors)
+        return _empty()
     return ids, vectors
 
 
 def _save(kind: tuple[str, str], ids: list[int], vectors: np.ndarray) -> None:
+    vectors = vectors.astype(np.float32)
+    if _use_db_storage():
+        _save_db(kind, ids, vectors)
+    else:
+        _save_file(kind, ids, vectors)
+    _cache[_cache_key(kind)] = (list(ids), vectors)
+
+
+def _save_db(kind: tuple[str, str], ids: list[int], vectors: np.ndarray) -> None:
+    if kind == HIGHLIGHTS:
+        raise RuntimeError("Hosted mode never writes highlight vectors; the admin script loads them.")
+    with TaggingSession() as db_t:
+        db_t.merge(
+            EmbeddingBlob(
+                kind=_DB_KIND[kind],
+                ids=[int(i) for i in ids],
+                vectors=np.ascontiguousarray(vectors).tobytes(),
+                dim=int(vectors.shape[1]),
+                updated_at=_now(),
+            )
+        )
+        db_t.commit()
+
+
+def _save_file(kind: tuple[str, str], ids: list[int], vectors: np.ndarray) -> None:
     directory = get_config().embeddings.dir_abspath
     vec_path, ids_path = directory / kind[0], directory / kind[1]
     vec_tmp, ids_tmp = vec_path.with_suffix(".npy.tmp"), ids_path.with_suffix(".json.tmp")
     with open(vec_tmp, "wb") as f:
-        np.save(f, vectors.astype(np.float32))
+        np.save(f, vectors)
     ids_tmp.write_text(json.dumps(ids))
     os.replace(vec_tmp, vec_path)
     os.replace(ids_tmp, ids_path)
-    _cache[(tenant_key(), kind)] = (list(ids), vectors.astype(np.float32))
 
 
 def _normalise(vectors: list[list[float]]) -> np.ndarray:
@@ -267,7 +336,8 @@ def reembed_after_change(db_t: Session, code_ids: list[int]) -> None:
 
 
 def rank_candidates(code_id: int) -> list[int]:
-    """Highlight ids by cosine similarity to the code's query vector, most similar first."""
+    """Ids in the current highlight table (in hosted mode, the tester's view) by cosine
+    similarity to the code's query vector, most similar first."""
     code_ids, code_vectors = _load(CODES)
     try:
         query = code_vectors[code_ids.index(code_id)]
@@ -278,5 +348,7 @@ def rank_candidates(code_id: int) -> list[int]:
     highlight_ids, highlight_vectors = _load(HIGHLIGHTS)
     if not highlight_ids:
         return []
+    with CorticoSession() as db_c:
+        present = set(db_c.scalars(select(Highlight.id)))
     order = np.argsort(-(highlight_vectors @ query), kind="stable")
-    return [highlight_ids[i] for i in order]
+    return [highlight_ids[i] for i in order if highlight_ids[i] in present]
