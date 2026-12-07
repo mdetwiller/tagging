@@ -382,6 +382,25 @@ def _with_human_or_non_bulk_ai(db: Session, code_id: int) -> set[int]:
     return set(db.scalars(query.distinct()))
 
 
+def other_codes_builder(db: Session, code_id: int, listed: list[int]) -> Callable[[int], list[dict]]:
+    """Loads, in one batched query, every other active code's final for `listed`, and returns the
+    function that gives one highlight's `other_codes` list (`final` null without a row)."""
+    others = [c for c in embeddings.current_active_codes(db) if c.id != code_id]
+    other_latest = latest_by_pair(db, [c.id for c in others], listed) if others and listed else {}
+
+    def build(hid: int) -> list[dict]:
+        return [
+            {
+                "code_id": c.id,
+                "name": c.name,
+                "final": other_latest[(c.id, hid)].final(c.threshold) if (c.id, hid) in other_latest else None,
+            }
+            for c in others
+        ]
+
+    return build
+
+
 def row_builder(
     db: Session,
     db_c: Session,
@@ -396,8 +415,7 @@ def row_builder(
     code_id = code.id
     starred = set(marks.starred_ids(db, code_id))
     edge_cases = set(marks.edge_case_ids(db, code_id))
-    others = [c for c in embeddings.current_active_codes(db) if c.id != code_id]
-    other_latest = latest_by_pair(db, [c.id for c in others], listed) if others and listed else {}
+    other_codes = other_codes_builder(db, code_id, listed)
     texts = {
         hid: (text, conversation_id)
         for hid, text, conversation_id in db_c.execute(
@@ -431,14 +449,7 @@ def row_builder(
             "starred": hid in starred,
             "edge_case": hid in edge_cases,
             "facilitator": hid in facilitator_at,
-            "other_codes": [
-                {
-                    "code_id": c.id,
-                    "name": c.name,
-                    "final": other_latest[(c.id, hid)].final(c.threshold) if (c.id, hid) in other_latest else None,
-                }
-                for c in others
-            ],
+            "other_codes": other_codes(hid),
         }
 
     return row

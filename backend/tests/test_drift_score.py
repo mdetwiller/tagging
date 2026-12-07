@@ -177,7 +177,7 @@ def test_outliers_sort_the_last_test_into_groups(db, setup):
     assert out["still_wrong"] == []
     assert [o["highlight_id"] for o in out["newly_wrong"]] == sorted([hids[1], hids[6]])
     first = next(o for o in out["newly_wrong"] if o["highlight_id"] == hids[1])
-    assert first == {
+    assert {k: v for k, v in first.items() if k != "other_codes"} == {
         "highlight_id": hids[1], "text": texts[hids[1]], "human": "applied", "current_p": CUR[1], "proposed_p": NEW[1],
     }
     assert (out["fixed"], out["agreeing"], out["unscored"]) == (3, 3, 0)
@@ -193,6 +193,22 @@ def test_outliers_sort_the_last_test_into_groups(db, setup):
     assert (body["fixed"], body["agreeing"]) == (2, 3)
     with TestClient(app) as c:
         assert c.get("/proposals/999999999/outliers").status_code == 404
+
+
+def test_outliers_carry_other_codes_as_review_rows_do(db, setup):
+    """Each outlier lists the codebook's other active codes with their final, like a review row."""
+    hids = setup["hids"]
+    code = db.get(Code, setup["code"])
+    other = Code(codebook_id=code.codebook_id, name="Hopeful about change", definition="Expects things to improve.")
+    db.add(other)
+    db.commit()
+    judgments.judge(db, other.id, [hids[1]], True)
+    _run_score(db, setup, FakeJev(_score_fn(setup)))
+    with TestClient(app) as c:
+        body = c.get(f"/proposals/{setup['proposal']}/outliers").json()
+    by_id = {o["highlight_id"]: o for o in body["newly_wrong"]}
+    assert by_id[hids[1]]["other_codes"] == [{"code_id": other.id, "name": other.name, "final": True}]
+    assert by_id[hids[6]]["other_codes"] == [{"code_id": other.id, "name": other.name, "final": None}]
 
 
 def _ai_rows(db, setup) -> list[Coding]:

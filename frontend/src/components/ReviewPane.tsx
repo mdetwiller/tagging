@@ -217,9 +217,9 @@ export default function ReviewPane({
 
   /** A verdict on the Tagged page (a band, the tagged list or a correction): patch the
    * spot-check in place, count it in the session, and refresh the header and code list. */
-  function taggedRowChanged(row: Row, action: VerdictAction) {
+  function taggedRowChanged(row: Row, action: VerdictAction | null) {
     setSpotCheck((prev) => prev && mapSpotRows(prev, (rows) => replaceRow(rows, row)));
-    if (isVerdict(action, row)) {
+    if (action !== null && isVerdict(action, row)) {
       addToSession(codeId, row.highlight_id);
       setSessionCount(sessionIds(codeId).size);
     }
@@ -262,16 +262,20 @@ export default function ReviewPane({
     await bulkChanged();
   }
 
-  /** A verdict given in the proposal panel. Its rows carry no deck fields (source, other codes),
-   * so only the verdict fields are laid over a deck or spot-check row; otherwise the deck's rule applies. */
-  function proposalRowChanged(row: Row, action: VerdictAction) {
-    const verdict = {
-      human: row.human,
-      final: row.final,
-      edge_case: row.edge_case,
-      starred: row.starred,
-      facilitator: row.facilitator,
-    };
+  /** A change in the proposal panel. Its rows carry no deck fields (source), so only the verdict
+   * fields, or for a chip (`action` null) the other codes, are laid over a deck or spot-check row;
+   * otherwise the deck's rule applies. */
+  function proposalRowChanged(row: Row, action: VerdictAction | null) {
+    const verdict: Partial<Row> =
+      action === null
+        ? { other_codes: row.other_codes }
+        : {
+            human: row.human,
+            final: row.final,
+            edge_case: row.edge_case,
+            starred: row.starred,
+            facilitator: row.facilitator,
+          };
     const patch = (rows: Row[]) => rows.map((r) => (r.highlight_id === row.highlight_id ? { ...r, ...verdict } : r));
     setSpotCheck((prev) => prev && mapSpotRows(prev, patch));
     fetchSpotCheck();
@@ -280,7 +284,7 @@ export default function ReviewPane({
       rowChanged({ ...shown, ...verdict }, action);
       return;
     }
-    if (isVerdict(action, row)) {
+    if (action !== null && isVerdict(action, row)) {
       addToSession(codeId, row.highlight_id);
       setSessionCount(sessionIds(codeId).size);
     }
@@ -313,6 +317,7 @@ export default function ReviewPane({
       onRefresh={() => onProposalsRefresh(codeId)}
       onDecided={() => onProposalDecided(codeId)}
       onRowChanged={proposalRowChanged}
+      activeCodes={activeCodes}
     />
   );
 
@@ -350,6 +355,7 @@ export default function ReviewPane({
             <div ref={correctionsRef} className="corrections-anchor">
               <TaggedCorrections
                 codeId={codeId}
+                activeCodes={activeCodes}
                 threshold={code.threshold}
                 onRowChanged={taggedRowChanged}
                 onDismissed={dismissed}
@@ -370,6 +376,7 @@ export default function ReviewPane({
       {spotRunId !== null && (
         <TaggedView
           codeId={codeId}
+          activeCodes={activeCodes}
           spotCheck={spotCheck}
           spotCheckError={spotCheck === null ? spotCheckError : null}
           onRetrySpotCheck={retrySpotCheck}

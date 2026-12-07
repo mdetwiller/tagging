@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errorDetail } from "../lib/api";
 import type { CodeOut, HistoryVerdict, Row } from "../lib/types";
-import { isVerdict, planAction, verdictOf, type Verdict, type VerdictAction } from "../lib/verdict";
+import { isVerdict, planAction, planOtherCode, verdictOf, type OtherCode, type Verdict, type VerdictAction } from "../lib/verdict";
 import ClampText from "./ClampText";
+import OtherCodes from "./OtherCodes";
 import VerdictControl from "./VerdictControl";
 
 /** Verdicts carried past Next between pause cards. */
@@ -108,7 +109,6 @@ export default function ReviewDeck({
   // turn) stays on screen while it is current.
   const [known, setKnown] = useState<Map<number, Row>>(() => new Map(deck.map((r) => [r.highlight_id, r])));
   const [seenDeck, setSeenDeck] = useState(deck);
-  const [picking, setPicking] = useState(false);
   // Each highlight's actions (buttons, keys, chips) run one after another, so input is never
   // dropped and never races another action on the same card.
   const chains = useRef(new Map<number, Promise<void>>());
@@ -153,7 +153,6 @@ export default function ReviewDeck({
   function bringToFront(id: number) {
     setOutgoing(null);
     setPausing(false);
-    setPicking(false);
     setError(null);
     if (id !== currentId) setOrder([...order.slice(0, pos), id, ...order.slice(pos)]);
     setEntering(true);
@@ -227,7 +226,6 @@ export default function ReviewDeck({
     if (queue !== order) setOrder(queue);
     setTrail([...trail, pos]);
     setPos(p);
-    setPicking(false);
     if (carried) {
       const n = advanced + 1;
       setAdvanced(n);
@@ -245,7 +243,6 @@ export default function ReviewDeck({
     setPos(trail[trail.length - 1]);
     setTrail(trail.slice(0, -1));
     setPausing(false);
-    setPicking(false);
     setEntering(true);
   }
 
@@ -290,20 +287,17 @@ export default function ReviewDeck({
   }
 
   /** A chip: Yes or No for another code. */
-  function judgeOther(id: number, other: { code_id: number; name: string }, applied: boolean) {
+  function judgeOther(id: number, other: OtherCode, applied: boolean) {
     setError(null);
-    setPicking(false);
     enqueue(
       id,
       async () => {
-        await api.judge({ code_id: other.code_id, highlight_ids: [id], applied });
         const row = knownRef.current.get(id);
         if (!row) return;
-        const has = row.other_codes.some((c) => c.code_id === other.code_id);
-        const others = has
-          ? row.other_codes.map((c) => (c.code_id === other.code_id ? { ...c, final: applied } : c))
-          : [...row.other_codes, { code_id: other.code_id, name: other.name, final: applied }];
-        changed({ ...row, other_codes: others }, null);
+        const plan = planOtherCode(row, other, applied);
+        await plan.send();
+        // The row as it stands now, in case another action on it settled meanwhile.
+        changed(planOtherCode(knownRef.current.get(id) ?? row, other, applied).next, null);
       },
       false
     );
@@ -368,9 +362,6 @@ export default function ReviewDeck({
 
   function renderCard(row: Row, className: string) {
     const verdict = verdictOf(row);
-    const applied = row.other_codes.filter((c) => c.final === true);
-    const appliedIds = new Set(applied.map((c) => c.code_id));
-    const pickable = otherCodes.filter((c) => !appliedIds.has(c.id));
     const past = history.get(row.highlight_id);
     const sliding = className.includes("out");
     return (
@@ -380,46 +371,15 @@ export default function ReviewDeck({
       >
         <div className="deck-num">#{row.highlight_id}</div>
         <DeckText key={row.highlight_id} text={row.text} />
-        <div className="deck-chips">
-          {applied.map((c) => (
-            <span key={c.code_id} className="deck-chip">
-              {c.name}
-              <button
-                type="button"
-                onClick={() => judgeOther(row.highlight_id, c, false)}
-                disabled={sliding}
-                aria-label={`Remove ${c.name}`}
-                title="Remove this code"
-              >
-                ×
-              </button>
-            </span>
-          ))}
-          {picking && !sliding ? (
-            <select
-              className="deck-addcode"
-              value=""
-              onChange={(e) => {
-                const picked = pickable.find((c) => c.id === Number(e.target.value));
-                if (picked) judgeOther(row.highlight_id, { code_id: picked.id, name: picked.name }, true);
-              }}
-              onBlur={() => setPicking(false)}
-              autoFocus
-              aria-label="Add a code"
-            >
-              <option value="">Choose a code…</option>
-              {pickable.map((c) => (
-                <option key={c.id} value={String(c.id)}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <button type="button" className="deck-addcode" onClick={() => setPicking(true)} disabled={sliding}>
-              + add code
-            </button>
-          )}
-        </div>
+        <OtherCodes
+          key={row.highlight_id}
+          row={row}
+          codeId={codeId}
+          activeCodes={otherCodes}
+          size="large"
+          disabled={sliding}
+          onAct={(other, yes) => judgeOther(row.highlight_id, other, yes)}
+        />
         <div className="deck-verdicts">
           <VerdictControl
             row={row}
@@ -538,6 +498,7 @@ export default function ReviewDeck({
                   {r.human !== null && ` · ${jevLine(r, threshold)}`}
                 </div>
                 <ClampText key={r.highlight_id} text={r.text} />
+                <OtherCodes row={r} codeId={codeId} activeCodes={otherCodes} onChanged={(row) => onRowChanged(row, null)} />
                 <VerdictControl row={r} codeId={codeId} size="small" onChanged={(row, action) => onRowChanged(row, action)} />
               </li>
             ))}

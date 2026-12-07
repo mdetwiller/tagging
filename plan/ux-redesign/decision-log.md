@@ -381,6 +381,12 @@ Implications (Claude's, to confirm):
   to its proposed question when the code's name, definition and rules read as that question,
   whatever the threshold), with verdicts whose only call is older left out and
   counted in the hover. The bulk agreement warning keeps the since-the-last-change window.
+- 2026-12-06: the researcher asked for the highlight's other codes on every row with the
+  verdict control, the same as on deck cards, so another code can be added or removed wherever
+  a highlight is judged. The chips are now one shared component used by deck cards, the deck's
+  Below threshold list, the Tagged page's band rows and tagged list, the header's corrections,
+  and the proposal's disagreements and Newly wrong / Still wrong; GET /proposals/{id}/outliers
+  now returns each outlier's other codes. Chip actions never count in the drift session.
 
 ## Redesigned flows, ranked (target state, revised 2026-12-06)
 

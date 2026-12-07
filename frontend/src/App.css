@@ -344,7 +344,7 @@ button.link:disabled {
   font-size: 13px;
 }
 
-.pp-row .verdict-control {
+.pp-row .row-controls {
   margin: 2px 0 6px;
 }
 
@@ -1264,15 +1264,18 @@ textarea.ch-def {
   margin-top: 4px;
 }
 
-.deck-chips {
+.other-codes {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 14px;
   align-items: center;
 }
 
-.deck-chip {
+.other-codes.oc-large {
+  margin-top: 14px;
+}
+
+.oc-chip {
   background: #f0f0ec;
   border-radius: 12px;
   padding: 3px 4px 3px 10px;
@@ -1280,7 +1283,7 @@ textarea.ch-def {
   color: #444;
 }
 
-.deck-chip button {
+.oc-chip button {
   border: none;
   background: none;
   color: #999;
@@ -1288,7 +1291,7 @@ textarea.ch-def {
   padding: 0 5px;
 }
 
-.deck-addcode {
+.oc-add {
   font-size: 12px;
   color: #777;
   border: 1px dashed #ccc;
@@ -1297,8 +1300,39 @@ textarea.ch-def {
   background: none;
 }
 
-select.deck-addcode {
+select.oc-add {
   border-style: solid;
+}
+
+.oc-small {
+  gap: 4px;
+}
+
+.oc-small .oc-chip {
+  font-size: 11px;
+  padding: 1px 3px 1px 8px;
+}
+
+.oc-small .oc-add {
+  font-size: 11px;
+  padding: 1px 8px;
+}
+
+.oc-error {
+  font-size: 11px;
+}
+
+/* A small row's verdict control with the other-code chips beside it, wrapping under it when narrow. */
+.row-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.deck-below-row .other-codes,
+.spot-text .other-codes {
+  margin-top: 6px;
 }
 
 .deck-verdicts {

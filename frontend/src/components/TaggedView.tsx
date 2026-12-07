@@ -1,16 +1,20 @@
 import { useEffect, useState } from "react";
 import { api, errorDetail } from "../lib/api";
 import { jevSaid, replaceRow, youSaid } from "../lib/rows";
-import type { BulkHighlightsPage, Row, SpotCheck } from "../lib/types";
+import type { BulkHighlightsPage, CodeOut, Row, SpotCheck } from "../lib/types";
 import { verdictOf, type VerdictAction } from "../lib/verdict";
 import ClampText from "./ClampText";
+import OtherCodes from "./OtherCodes";
 import VerdictControl from "./VerdictControl";
 
-/** A verdict given on this page: the row as the backend now holds it, and the action. */
-type RowChanged = (row: Row, action: VerdictAction) => void;
+/** A change on this page: the row as the backend now holds it, and the action (null for a chip,
+ * a verdict on another code). */
+type RowChanged = (row: Row, action: VerdictAction | null) => void;
 
 interface CorrectionsProps {
   codeId: number;
+  /** The codebook's active codes, for the other-code chips. */
+  activeCodes: CodeOut[];
   threshold: number;
   onRowChanged: RowChanged;
   /** After "Dismiss flag": closes the section and refetches the bulk state and overview. */
@@ -19,7 +23,7 @@ interface CorrectionsProps {
 
 /** The header flag's corrections, opened in place: fetched each time the section opens, then
  * patched locally so a changed verdict stays in view. */
-export function TaggedCorrections({ codeId, threshold, onRowChanged, onDismissed }: CorrectionsProps) {
+export function TaggedCorrections({ codeId, activeCodes, threshold, onRowChanged, onDismissed }: CorrectionsProps) {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +55,7 @@ export function TaggedCorrections({ codeId, threshold, onRowChanged, onDismissed
     }
   }
 
-  function changed(next: Row, action: VerdictAction) {
+  function changed(next: Row, action: VerdictAction | null) {
     setRows((prev) => prev && replaceRow(prev, next));
     onRowChanged(next, action);
   }
@@ -69,7 +73,10 @@ export function TaggedCorrections({ codeId, threshold, onRowChanged, onDismissed
           <div className="eyebrow">
             You said: {youSaid(row)} · {jevSaid(row, threshold)}
           </div>
-          <VerdictControl row={row} codeId={codeId} size="small" onChanged={changed} />
+          <div className="row-controls">
+            <VerdictControl row={row} codeId={codeId} size="small" onChanged={changed} />
+            <OtherCodes row={row} codeId={codeId} activeCodes={activeCodes} onChanged={(r) => changed(r, null)} />
+          </div>
           <ClampText key={row.highlight_id} text={row.text} />
         </div>
       ))}
@@ -86,6 +93,8 @@ export function TaggedCorrections({ codeId, threshold, onRowChanged, onDismissed
 
 interface Props {
   codeId: number;
+  /** The codebook's active codes, for the other-code chips. */
+  activeCodes: CodeOut[];
   /** Drawn once per visit (ReviewPane); null while loading. */
   spotCheck: SpotCheck | null;
   spotCheckError: string | null;
@@ -113,7 +122,12 @@ function Caret({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   );
 }
 
-function SpotRow({ row, codeId, onChanged }: { row: Row; codeId: number; onChanged: RowChanged }) {
+function SpotRow({ row, codeId, activeCodes, onChanged }: {
+  row: Row;
+  codeId: number;
+  activeCodes: CodeOut[];
+  onChanged: RowChanged;
+}) {
   return (
     <li className="spot-row">
       <span className="spot-score" title="Jev's score for this code">
@@ -121,6 +135,7 @@ function SpotRow({ row, codeId, onChanged }: { row: Row; codeId: number; onChang
       </span>
       <div className="spot-text">
         <ClampText key={row.highlight_id} text={row.text} />
+        <OtherCodes row={row} codeId={codeId} activeCodes={activeCodes} onChanged={(r) => onChanged(r, null)} />
       </div>
       <VerdictControl row={row} codeId={codeId} size="small" onChanged={onChanged} />
     </li>
@@ -133,11 +148,12 @@ interface BandProps {
   rows: Row[];
   empty: string;
   codeId: number;
+  activeCodes: CodeOut[];
   onChanged: RowChanged;
 }
 
 /** One score band: its rows at once, with a caret once it has a verdict. Collapsing is manual. */
-function Band({ label, hint, rows, empty, codeId, onChanged }: BandProps) {
+function Band({ label, hint, rows, empty, codeId, activeCodes, onChanged }: BandProps) {
   const [shut, setShut] = useState(false);
   const done = judged(rows);
   const hidden = done && shut;
@@ -155,7 +171,7 @@ function Band({ label, hint, rows, empty, codeId, onChanged }: BandProps) {
         ) : (
           <ul className="spot-rows">
             {rows.map((r) => (
-              <SpotRow key={r.highlight_id} row={r} codeId={codeId} onChanged={onChanged} />
+              <SpotRow key={r.highlight_id} row={r} codeId={codeId} activeCodes={activeCodes} onChanged={onChanged} />
             ))}
           </ul>
         ))}
@@ -164,9 +180,10 @@ function Band({ label, hint, rows, empty, codeId, onChanged }: BandProps) {
 }
 
 /** The current bulk run's above-threshold highlights with no verdict, paged, opened in place. */
-function TaggedList({ data, codeId, onPage, skip, onChanged }: {
+function TaggedList({ data, codeId, activeCodes, onPage, skip, onChanged }: {
   data: BulkHighlightsPage;
   codeId: number;
+  activeCodes: CodeOut[];
   onPage: (page: number) => void;
   skip: Set<number>;
   onChanged: RowChanged;
@@ -181,7 +198,7 @@ function TaggedList({ data, codeId, onPage, skip, onChanged }: {
       ) : (
         <ul className="spot-rows">
           {rows.map((r) => (
-            <SpotRow key={r.highlight_id} row={r} codeId={codeId} onChanged={onChanged} />
+            <SpotRow key={r.highlight_id} row={r} codeId={codeId} activeCodes={activeCodes} onChanged={onChanged} />
           ))}
         </ul>
       )}
@@ -204,7 +221,7 @@ function TaggedList({ data, codeId, onPage, skip, onChanged }: {
 
 /** A Tagged or Finished code's page under the header: a checklist that nudges but never gates,
  * the spot-check's score bands and below-threshold group, and the full tagged list on demand. */
-export default function TaggedView({ codeId, spotCheck, spotCheckError, onRetrySpotCheck, complete, onRowChanged }: Props) {
+export default function TaggedView({ codeId, activeCodes, spotCheck, spotCheckError, onRetrySpotCheck, complete, onRowChanged }: Props) {
   const [listOpen, setListOpen] = useState(false);
   const [page, setPage] = useState(0);
   // Page 0 also gives the link its count, so one request serves both.
@@ -228,7 +245,7 @@ export default function TaggedView({ codeId, spotCheck, spotCheckError, onRetryS
     };
   }, [codeId, page]);
 
-  function aboveChanged(next: Row, action: VerdictAction) {
+  function aboveChanged(next: Row, action: VerdictAction | null) {
     setAbove((prev) => prev && { ...prev, rows: replaceRow(prev.rows, next) });
     onRowChanged(next, action);
   }
@@ -272,6 +289,7 @@ export default function TaggedView({ codeId, spotCheck, spotCheckError, onRetryS
               rows={b.rows}
               empty="No highlights in this band"
               codeId={codeId}
+              activeCodes={activeCodes}
               onChanged={onRowChanged}
             />
           ))}
@@ -281,6 +299,7 @@ export default function TaggedView({ codeId, spotCheck, spotCheckError, onRetryS
             rows={below}
             empty="No highlights below the threshold"
             codeId={codeId}
+            activeCodes={activeCodes}
             onChanged={onRowChanged}
           />
         </>
@@ -294,7 +313,7 @@ export default function TaggedView({ codeId, spotCheck, spotCheckError, onRetryS
         {listOpen && aboveError && <p className="error">{aboveError}</p>}
         {listOpen && !aboveError && above === null && <p className="muted">Loading…</p>}
         {listOpen && !aboveError && above !== null && (
-          <TaggedList data={above} codeId={codeId} onPage={setPage} skip={spotIds} onChanged={aboveChanged} />
+          <TaggedList data={above} codeId={codeId} activeCodes={activeCodes} onPage={setPage} skip={spotIds} onChanged={aboveChanged} />
         )}
       </div>
     </div>

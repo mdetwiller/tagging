@@ -318,6 +318,8 @@ export interface ProposalOutlier {
   human: "applied" | "not_applied";
   current_p: number;
   proposed_p: number;
+  /** As a review row's `other_codes`. */
+  other_codes: OtherCodeFinal[];
 }
 
 /** GET /proposals/{id}/outliers: the last Jev test, sorted into groups. */

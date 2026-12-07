@@ -6,6 +6,7 @@ import { wordDiff } from "../lib/wordDiff";
 import type {
   Agreement,
   ChangeType,
+  CodeOut,
   CodeValues,
   Proposal,
   ProposalOutlier,
@@ -17,6 +18,7 @@ import type {
   ScoreStatus,
 } from "../lib/types";
 import ClampText from "./ClampText";
+import OtherCodes from "./OtherCodes";
 import VerdictControl from "./VerdictControl";
 
 /** The drift check started by "Check for drift", kept by App per code. */
@@ -38,9 +40,14 @@ interface Props {
   onRefresh: () => Promise<void>;
   /** After accept or rollback: refreshes the codebook, embedding status and proposals. */
   onDecided: () => Promise<void>;
-  /** A verdict given in the panel (a disagreement or an outlier), as the backend now holds it. */
-  onRowChanged: (row: Row, action: VerdictAction) => void;
+  /** A change in the panel (a disagreement or an outlier), as the backend now holds it; `action`
+   * is null for a chip (a verdict on another code). */
+  onRowChanged: RowChanged;
+  /** The codebook's active codes, for the other-code chips. */
+  activeCodes: CodeOut[];
 }
+
+type RowChanged = (row: Row, action: VerdictAction | null) => void;
 
 const POLL_MS = 2000;
 
@@ -179,7 +186,7 @@ function outlierRow(o: ProposalOutlier): Row {
     starred: false,
     facilitator: false,
     edge_case: false,
-    other_codes: [],
+    other_codes: o.other_codes,
   };
 }
 
@@ -195,7 +202,7 @@ function RuleList({ rules, replacedBy }: { rules: string[]; replacedBy?: string[
   );
 }
 
-export default function ProposalPanel({ proposals, drift, stage, onUpdated, onRefresh, onDecided, onRowChanged }: Props) {
+export default function ProposalPanel({ proposals, drift, stage, onUpdated, onRefresh, onDecided, onRowChanged, activeCodes }: Props) {
   const [notice, setNotice] = useState<string | null>(null);
   // The proposal hidden with "Close"; a new proposal opens again.
   const [closedId, setClosedId] = useState<number | null>(null);
@@ -235,6 +242,7 @@ export default function ProposalPanel({ proposals, drift, stage, onUpdated, onRe
             onNotice={setNotice}
             onClose={() => setClosedId(suggested.id)}
             onRowChanged={onRowChanged}
+            activeCodes={activeCodes}
           />
         </div>
       )}
@@ -266,7 +274,8 @@ interface SuggestedProps {
   onDecided: () => Promise<void>;
   onNotice: (notice: string | null) => void;
   onClose: () => void;
-  onRowChanged: (row: Row, action: VerdictAction) => void;
+  onRowChanged: RowChanged;
+  activeCodes: CodeOut[];
 }
 
 function SuggestedProposal({
@@ -278,6 +287,7 @@ function SuggestedProposal({
   onNotice,
   onClose,
   onRowChanged,
+  activeCodes,
 }: SuggestedProps) {
   const { base, proposed } = proposal;
   const parts = partsOf(proposal);
@@ -357,7 +367,7 @@ function SuggestedProposal({
     };
   }, [scoring, proposal.id, onUpdated]);
 
-  function rowChanged(row: Row, action: VerdictAction) {
+  function rowChanged(row: Row, action: VerdictAction | null) {
     setRows((prev) => new Map(prev).set(row.highlight_id, row));
     onRowChanged(row, action);
   }
@@ -472,7 +482,15 @@ function SuggestedProposal({
                   <div className="eyebrow">
                     You said: {youSaid(row)} · {jevScore(row.ai_probability)}
                   </div>
-                  <VerdictControl row={row} codeId={proposal.code_id} size="small" onChanged={rowChanged} />
+                  <div className="row-controls">
+                    <VerdictControl row={row} codeId={proposal.code_id} size="small" onChanged={rowChanged} />
+                    <OtherCodes
+                      row={row}
+                      codeId={proposal.code_id}
+                      activeCodes={activeCodes}
+                      onChanged={(r) => rowChanged(r, null)}
+                    />
+                  </div>
                   <ClampText key={row.highlight_id} text={row.text} />
                 </li>
               ))}
@@ -600,7 +618,13 @@ function SuggestedProposal({
       {error && <p className="error">{error}</p>}
       {tested && <ScoreResults status={proposal.score_status} summary={summary ?? {}} />}
       {proposal.score_status === "done" && (
-        <Outliers proposalId={proposal.id} codeId={proposal.code_id} rows={rows} onChanged={rowChanged} />
+        <Outliers
+          proposalId={proposal.id}
+          codeId={proposal.code_id}
+          rows={rows}
+          activeCodes={activeCodes}
+          onChanged={rowChanged}
+        />
       )}
     </section>
   );
@@ -762,12 +786,13 @@ interface OutlierListProps {
   items: ProposalOutlier[];
   codeId: number;
   rows: Map<number, Row>;
-  onChanged: (row: Row, action: VerdictAction) => void;
+  activeCodes: CodeOut[];
+  onChanged: RowChanged;
 }
 
 /** Each outlier is rejudged in place, since refining a code can change what belongs to it. The
  * eyebrow keeps the verdict the test was scored on. */
-function OutlierList({ title, items, codeId, rows, onChanged }: OutlierListProps) {
+function OutlierList({ title, items, codeId, rows, activeCodes, onChanged }: OutlierListProps) {
   return (
     <div className="pp-outlier-list">
       <div className="muted">
@@ -777,20 +802,21 @@ function OutlierList({ title, items, codeId, rows, onChanged }: OutlierListProps
         <p className="muted">None.</p>
       ) : (
         <ul className="pp-rows">
-          {items.map((o) => (
+          {items.map((o) => {
+            const row = rows.get(o.highlight_id) ?? outlierRow(o);
+            return (
             <li key={o.highlight_id} className="pp-row">
               <div className="eyebrow" title="Your verdict when tested · Jev's score under the current → the proposed wording">
                 You said: {o.human === "applied" ? "Yes" : "No"} · Jev {o.current_p.toFixed(2)} → {o.proposed_p.toFixed(2)}
               </div>
-              <VerdictControl
-                row={rows.get(o.highlight_id) ?? outlierRow(o)}
-                codeId={codeId}
-                size="small"
-                onChanged={onChanged}
-              />
+              <div className="row-controls">
+                <VerdictControl row={row} codeId={codeId} size="small" onChanged={onChanged} />
+                <OtherCodes row={row} codeId={codeId} activeCodes={activeCodes} onChanged={(r) => onChanged(r, null)} />
+              </div>
               <ClampText key={o.highlight_id} text={o.text} />
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
     </div>
@@ -802,12 +828,14 @@ function Outliers({
   proposalId,
   codeId,
   rows,
+  activeCodes,
   onChanged,
 }: {
   proposalId: number;
   codeId: number;
   rows: Map<number, Row>;
-  onChanged: (row: Row, action: VerdictAction) => void;
+  activeCodes: CodeOut[];
+  onChanged: RowChanged;
 }) {
   const [outliers, setOutliers] = useState<ProposalOutliers | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -832,8 +860,8 @@ function Outliers({
   return (
     <div className="pp-outliers">
       <div className="pp-outlier-cols">
-        <OutlierList title="Newly wrong" items={outliers.newly_wrong} codeId={codeId} rows={rows} onChanged={onChanged} />
-        <OutlierList title="Still wrong" items={outliers.still_wrong} codeId={codeId} rows={rows} onChanged={onChanged} />
+        <OutlierList title="Newly wrong" items={outliers.newly_wrong} codeId={codeId} rows={rows} activeCodes={activeCodes} onChanged={onChanged} />
+        <OutlierList title="Still wrong" items={outliers.still_wrong} codeId={codeId} rows={rows} activeCodes={activeCodes} onChanged={onChanged} />
       </div>
       <p className="muted">
         {outliers.fixed} fixed · {outliers.agreeing} agreeing throughout

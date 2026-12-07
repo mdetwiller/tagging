@@ -644,7 +644,8 @@ def score_proposal(db_c: Session, db_t: Session, proposal_id: int, client: JevCl
 def outliers(db_c: Session, db_t: Session, proposal_id: int) -> dict:
     """The proposal's last Jev test per judged highlight, sorted into still wrong (disagreed
     before and after), newly wrong (agreed before, disagrees after), and counts of fixed and
-    agreeing highlights. "Before" uses the threshold in `base`, "after" the proposed one."""
+    agreeing highlights. "Before" uses the threshold in `base`, "after" the proposed one. Each
+    listed highlight carries `other_codes`, as a review row does (`judgments.other_codes_builder`)."""
     proposal = get_proposal(db_t, proposal_id)
     before_t = float(proposal.base.get("threshold", 0.5))
     after_t = float((proposal.proposed or {}).get("threshold", before_t))
@@ -655,6 +656,7 @@ def outliers(db_c: Session, db_t: Session, proposal_id: int) -> dict:
     texts = dict(
         db_c.execute(select(Highlight.id, Highlight.text).where(Highlight.id.in_(list(latest)))).all()
     ) if latest else {}
+    other_codes = judgments.other_codes_builder(db_t, proposal.code_id, list(latest))
     result: dict = {"still_wrong": [], "newly_wrong": [], "fixed": 0, "agreeing": 0, "unscored": 0}
     for hid in sorted(latest):
         row = latest[hid]
@@ -670,7 +672,7 @@ def outliers(db_c: Session, db_t: Session, proposal_id: int) -> dict:
         result["still_wrong" if not agreed_before else "newly_wrong"].append(
             {
                 "highlight_id": hid, "text": texts.get(hid, ""), "human": row.human,
-                "current_p": row.current_p, "proposed_p": row.proposed_p,
+                "current_p": row.current_p, "proposed_p": row.proposed_p, "other_codes": other_codes(hid),
             }
         )
     return result

@@ -227,6 +227,15 @@ within these rules.)
   Still wrong, corrections, band rows): ☆ · Yes · Edge case · No · F, in that order. Same
   behaviour everywhere; smaller outside cards.
 - "You said: …" eyebrow, directly above the verdict control, wherever a past verdict matters.
+- Other-code chips (`components/OtherCodes.tsx`) on every row with the verdict control (deck
+  cards, the deck's Below threshold list, band rows and the tagged list, corrections,
+  disagreements, Newly wrong / Still wrong): a chip per other code whose final is yes, × on a
+  chip records a No for that code, and "+ add code" is a dropdown of the codebook's other
+  active codes (choosing one records a Yes). A chip is a verdict on another code, so it never
+  counts in this code's session. On a card the chips sit above the verdict row; on small rows
+  they sit under the text (band and Below threshold rows) or beside the verdict control where
+  it comes before the text (corrections, disagreements, outliers), so long highlights stay
+  readable.
 - Clamped text: two lines, "more" / "less", and clicking the text toggles too (not while
   selecting text). The toggle appears only when the text is actually cut off.
 - Hover explanations replace lines of explanatory text (unlock ring, status dots, pills).

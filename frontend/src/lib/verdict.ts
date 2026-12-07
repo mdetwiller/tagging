@@ -53,3 +53,22 @@ export function planAction(row: Row, codeId: number, action: VerdictAction): Pla
 export function isVerdict(action: VerdictAction, next: Row): boolean {
   return action === "yes" || action === "edge" || action === "no" || (action === "star" && next.starred);
 }
+
+/** Another code on a highlight, as a chip names it. */
+export interface OtherCode {
+  code_id: number;
+  name: string;
+}
+
+/** A chip's verdict: Yes (from "+ add code") or No (×) for another code on the row's highlight.
+ * It never counts in this code's session. */
+export function planOtherCode(row: Row, other: OtherCode, applied: boolean): PlannedAction {
+  const has = row.other_codes.some((c) => c.code_id === other.code_id);
+  const others = has
+    ? row.other_codes.map((c) => (c.code_id === other.code_id ? { ...c, final: applied } : c))
+    : [...row.other_codes, { code_id: other.code_id, name: other.name, final: applied }];
+  return {
+    send: () => api.judge({ code_id: other.code_id, highlight_ids: [row.highlight_id], applied }),
+    next: { ...row, other_codes: others },
+  };
+}
