@@ -20,6 +20,8 @@ RESEARCHER_ONLY = "Only the researcher can do this, with the admin script"
 # Paths reachable without a token in hosted mode.
 OPEN_PATHS = frozenset({"/health", "/session"})
 _TOKEN = re.compile(r"([0-9]{1,18})\.([0-9]{1,18})\.([0-9a-f]{64})")
+# A short HMAC key could be guessed offline from a single token.
+MIN_SECRET_LENGTH = 32
 
 
 def session_secret() -> bytes:
@@ -27,6 +29,8 @@ def session_secret() -> bytes:
     secret = os.environ.get("SESSION_SECRET")
     if not secret:
         raise RuntimeError("SESSION_SECRET must be set in the environment in hosted mode")
+    if len(secret) < MIN_SECRET_LENGTH:
+        raise RuntimeError(f"SESSION_SECRET must be at least {MIN_SECRET_LENGTH} characters long in hosted mode")
     return secret.encode()
 
 

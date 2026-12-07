@@ -3,10 +3,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Protocol
 
 import numpy as np
 from sqlalchemy import MetaData, select
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from ..config import get_config
@@ -33,8 +37,28 @@ _DB_KIND = {HIGHLIGHTS: "highlights", CODES: "codes"}
 _shared_blob = EmbeddingBlob.__table__.to_metadata(MetaData(), schema=CORTICO_SCHEMA)
 
 
+# Set by the admin script, which is not hosted itself, to keep a tester's code vectors in that
+# tester's schema through its own database connection.
+_storage_bind: ContextVar[Engine | None] = ContextVar("embeddings_storage_bind", default=None)
+
+
+@contextmanager
+def stored_through(bind: Engine) -> Iterator[None]:
+    """Code vectors load from and save to the current tester schema through `bind`."""
+    token = _storage_bind.set(bind)
+    try:
+        yield
+    finally:
+        _storage_bind.reset(token)
+
+
 def _use_db_storage() -> bool:
-    return get_config().hosted
+    return get_config().hosted or _storage_bind.get() is not None
+
+
+def _tagging_session() -> Session:
+    bind = _storage_bind.get()
+    return TaggingSession(bind=bind) if bind is not None else TaggingSession()
 
 
 class EmbeddingClient(Protocol):
@@ -116,7 +140,7 @@ def _load_db(kind: tuple[str, str]) -> tuple[list[int], np.ndarray]:
                 execution_options={"schema_translate_map": {CORTICO_SCHEMA: SHARED_SCHEMA}},
             ).first()
     else:
-        with TaggingSession() as db_t:
+        with _tagging_session() as db_t:
             row = db_t.get(EmbeddingBlob, _DB_KIND[kind])
     if row is None:
         return _empty()
@@ -149,7 +173,7 @@ def _save(kind: tuple[str, str], ids: list[int], vectors: np.ndarray) -> None:
 def _save_db(kind: tuple[str, str], ids: list[int], vectors: np.ndarray) -> None:
     if kind == HIGHLIGHTS:
         raise RuntimeError("Hosted mode never writes highlight vectors; the admin script loads them.")
-    with TaggingSession() as db_t:
+    with _tagging_session() as db_t:
         db_t.merge(
             EmbeddingBlob(
                 kind=_DB_KIND[kind],

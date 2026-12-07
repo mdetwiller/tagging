@@ -48,6 +48,8 @@ app.add_middleware(
     allow_origins=config.hosted_settings.allowed_origins if config.hosted else ["http://localhost:5176"],
     allow_methods=["*"],
     allow_headers=["*"],
+    # The frontend saves /export under the server's dated filename.
+    expose_headers=["Content-Disposition"],
 )
 
 app.include_router(session.router)

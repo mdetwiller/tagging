@@ -395,3 +395,136 @@ def test_export_csv_rows(ws, tmp_path):
         ("9004", tester_b.label, "not_applied"),
     ]
     assert rows[1][9] == "Family Ties\nFood\nShared Resources"
+
+
+@needs_pg
+def test_export_without_view_rebuilds_it(ws, tmp_path):
+    engine, _, _, _ = ws
+    out = tmp_path / "judgments.csv"
+    assert workspaces.export_judgments(engine, out) == 0
+    with out.open(encoding="utf-8", newline="") as f:
+        assert list(csv.reader(f)) == [VIEW_COLUMNS]
+
+
+@needs_pg
+def test_export_csv_neutralises_formulas(ws, tmp_path):
+    engine, _, _, _ = ws
+    workspaces.load_cortico(engine, _fixture("highlights_small.json"))
+    tester, _ = workspaces.add_tester(engine, _label("a"), _fixture("reconciled_small.json"), None)
+    with workspaces.use_schema(tester.schema_name), TaggingSession(bind=engine) as db_t:
+        db_t.scalars(select(Code).where(Code.origin_id == "rc-child-a1")).one().name = '=HYPERLINK("x")'
+        db_t.commit()
+    _judge(engine, tester, "rc-child-a1", 9001, True)
+    out = tmp_path / "judgments.csv"
+    assert workspaces.export_judgments(engine, out) == 1
+    with out.open(encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))[1:]
+    assert rows[0][4] == '\'=HYPERLINK("x")'
+    assert rows[0][1] == "9001" and rows[0][5] == "applied"
+    for value in ("+1", "-1", "@x", "\tx", "\rx"):
+        assert workspaces._csv_cell(value) == "'" + value
+    assert workspaces._csv_cell("plain") == "plain" and workspaces._csv_cell(-1) == -1
+
+
+class _FakeEmbeddings:
+    def __init__(self):
+        self.calls = 0
+
+    def embed(self, texts):
+        self.calls += 1
+        return [[1.0, float(len(t) % 7), 0.5] for t in texts], 5 * len(texts)
+
+
+@pytest.fixture
+def hosted_vectors(ws, monkeypatch):
+    """Vectors stored in the database, highlights read from the stand-in cortico schema."""
+    from app.services import embeddings
+
+    _, names, _, _ = ws
+    monkeypatch.setattr(embeddings, "_use_db_storage", lambda: True)
+    monkeypatch.setattr(embeddings, "SHARED_SCHEMA", names.cortico)
+    embeddings.clear_cache()
+    yield
+    embeddings.clear_cache()
+
+
+def _code_blob_ids(engine, schema: str) -> list[int]:
+    with engine.connect() as conn:
+        return conn.execute(text(f'SELECT ids FROM "{schema}".embedding_blob WHERE kind = \'codes\'')).scalar() or []
+
+
+@needs_pg
+def test_add_tester_embeds_codes_so_find_more_starts(ws, hosted_vectors, monkeypatch):
+    import functools
+
+    from app.services import embeddings, search_run
+
+    engine, _, _, app_engine = ws
+    workspaces.load_cortico(engine, _fixture("highlights_small.json"))
+    workspaces.embed_highlights(engine, _FakeEmbeddings())
+    client = _FakeEmbeddings()
+    tester, _ = workspaces.add_tester(engine, _label("a"), _fixture("reconciled_small.json"), None, embed_client=client)
+    assert client.calls == 1
+
+    as_app = app_engine()
+    for module in (search_run, embeddings):
+        monkeypatch.setattr(module, "TaggingSession", functools.partial(TaggingSession, bind=as_app))
+        monkeypatch.setattr(module, "CorticoSession", functools.partial(CorticoSession, bind=as_app))
+    launched: list[int] = []
+    monkeypatch.setattr(search_run, "_launch", lambda run_id, bulk=False: launched.append(run_id))
+    embeddings.clear_cache()
+    with workspaces.use_schema(tester.schema_name):
+        with TaggingSession(bind=as_app) as db_t:
+            code_id = db_t.scalar(select(Code.id).where(Code.origin_id == "rc-child-a1"))
+            assert db_t.scalar(select(func.count()).select_from(Code).where(Code.query_stale)) == 0
+        run_id = search_run.start_run(code_id)
+    assert launched == [run_id]
+    assert code_id in _code_blob_ids(engine, tester.schema_name)
+
+
+@needs_pg
+def test_admin_no_embed_then_embed_codes(ws, monkeypatch, tmp_path, capsys):
+    import importlib.util
+
+    from app.services import embeddings
+
+    engine, _, _, _ = ws
+    spec = importlib.util.spec_from_file_location("admin_cli", Path(__file__).parent.parent / "scripts" / "admin.py")
+    admin = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(admin)
+    monkeypatch.setattr(admin, "_engine", lambda: engine)
+    client = _FakeEmbeddings()
+    monkeypatch.setattr(embeddings, "OpenAIEmbeddingClient", lambda: client)
+    embeddings.clear_cache()
+
+    workspaces.load_cortico(engine, _fixture("highlights_small.json"))
+    codebook = tmp_path / "codebook.json"
+    codebook.write_text(json.dumps(_fixture("reconciled_small.json")))
+    label = _label("a")
+
+    def run(*argv: str) -> int:
+        monkeypatch.setattr("sys.argv", ["admin.py", *argv])
+        return admin.main()
+
+    assert run("add-tester", "--label", label, "--codebook", str(codebook), "--no-embed") == 0
+    out = capsys.readouterr().out
+    assert "Access code" in out and "embed-codes" in out
+    assert client.calls == 0
+    schema = workspaces.schema_for_label(label)
+    stale = workspaces.estimate_tester_code_tokens(engine, label)
+    assert stale["stale_codes"] > 0 and stale["est_tokens"] > 0
+    assert _code_blob_ids(engine, schema) == []
+
+    assert run("embed-codes", "--label", label) == 0
+    out = capsys.readouterr().out
+    assert f"Embedding {stale['stale_codes']} code queries" in out and "Embedded" in out
+    assert client.calls == 1
+    assert workspaces.estimate_tester_code_tokens(engine, label)["stale_codes"] == 0
+    assert len(_code_blob_ids(engine, schema)) == stale["stale_codes"]
+    with workspaces.use_schema(schema), TaggingSession(bind=engine) as db_t:
+        assert db_t.scalar(select(func.count()).select_from(Code).where(Code.query_stale)) == 0
+
+    assert run("embed-codes", "--label", label) == 0
+    assert "already has a current query embedding" in capsys.readouterr().out
+    assert client.calls == 1
+    embeddings.clear_cache()

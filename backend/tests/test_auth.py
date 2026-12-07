@@ -88,6 +88,25 @@ def test_hosted_startup_refuses_without_secret(monkeypatch):
             pass
 
 
+def test_hosted_startup_refuses_short_secret(monkeypatch):
+    from app import main
+
+    short = "s" * (auth.MIN_SECRET_LENGTH - 1)
+    monkeypatch.setenv("SESSION_SECRET", short)
+    monkeypatch.setattr(get_config(), "database_url", "postgresql+psycopg://hosted.invalid/x")
+    with pytest.raises(RuntimeError, match="at least 32 characters") as caught:
+        with TestClient(main.app):
+            pass
+    assert short not in str(caught.value)
+    monkeypatch.setenv("SESSION_SECRET", "s" * auth.MIN_SECRET_LENGTH)
+    assert auth.session_secret() == b"s" * auth.MIN_SECRET_LENGTH
+
+
+def test_export_filename_header_exposed():
+    response = TestClient(app).get("/health", headers={"Origin": "http://localhost:5176"})
+    assert "content-disposition" in response.headers["access-control-expose-headers"].lower()
+
+
 def test_hosted_session_fails_closed(monkeypatch):
     """A hosted session that opens with no tester schema raises instead of using `public`."""
     monkeypatch.setattr(get_config(), "database_url", "postgresql+psycopg://hosted.invalid/x")

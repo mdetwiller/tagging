@@ -6,14 +6,17 @@ app's role. Both are read from the environment only.
   .venv/bin/python scripts/admin.py load-cortico ../data/cortico/project_231_highlights.json
   .venv/bin/python scripts/admin.py embed-highlights            # estimate only
   .venv/bin/python scripts/admin.py embed-highlights --confirm  # paid OpenAI call
-  .venv/bin/python scripts/admin.py add-tester --label "Tester A" --codebook FILE [--marks FILE]
+  .venv/bin/python scripts/admin.py add-tester --label "Tester A" --codebook FILE [--marks FILE] [--no-embed]
+  .venv/bin/python scripts/admin.py embed-codes --label "Tester A"  # paid; re-embeds stale codes
   .venv/bin/python scripts/admin.py disable-tester --label "Tester A"
-  .venv/bin/python scripts/admin.py new-code --label "Tester A"
+  .venv/bin/python scripts/admin.py new-code --label "Tester A"   # sign-ins already made stay valid
   .venv/bin/python scripts/admin.py migrate
   .venv/bin/python scripts/admin.py rebuild-views
   .venv/bin/python scripts/admin.py export-judgments --out FILE
 
 --marks is a JSON list of {"highlight_id": <id>} (facilitator turns, preset in the workspace).
+add-tester embeds the imported codes' queries (paid, a few thousand tokens; it prints the
+estimate first) unless --no-embed is given.
 """
 from __future__ import annotations
 
@@ -73,13 +76,41 @@ def embed_highlights(args) -> None:
     print(f"Embedded {estimate['highlights']} highlights with {tokens:,} tokens. Restart the backend to load them.")
 
 
+def _embed_codes(engine, label: str) -> None:
+    estimate = workspaces.estimate_tester_code_tokens(engine, label)
+    if not estimate["stale_codes"]:
+        print(f"Every code of {label!r} already has a current query embedding.")
+        return
+    print(
+        f"Embedding {estimate['stale_codes']} code queries for {label!r}: about "
+        f"{estimate['est_tokens']:,} tokens (about ${estimate['est_usd']:.4f})."
+    )
+    done = workspaces.embed_tester_codes(engine, label, embeddings.OpenAIEmbeddingClient())
+    print(f"Embedded {done['codes']} code queries with {done['tokens']:,} tokens.")
+
+
 def add_tester(args) -> None:
     marks = _read_json(args.marks) if args.marks else None
+    engine = _engine()
+    # The workspace is created without embedding, so its access code is printed even if the
+    # paid embedding call then fails.
     tester, code = workspaces.add_tester(
-        _engine(), args.label, _read_json(args.codebook), marks, source_file=Path(args.codebook).name
+        engine, args.label, _read_json(args.codebook), marks, source_file=Path(args.codebook).name
     )
     print(f"Tester {tester.label!r} is in schema {tester.schema_name}.")
     print(f"Access code (shown once; only its hash is kept): {code}")
+    retry = f'scripts/admin.py embed-codes --label "{tester.label}"'
+    if args.no_embed:
+        print(f"Codes not embedded, so Find more refuses them until you run {retry}.")
+        return
+    try:
+        _embed_codes(engine, tester.label)
+    except Exception as exc:  # noqa: BLE001  the tester exists; only the embedding failed
+        raise SystemExit(f"Embedding the codes failed ({type(exc).__name__}: {exc}). Run {retry} to retry.") from None
+
+
+def embed_codes(args) -> None:
+    _embed_codes(_engine(), args.label)
 
 
 def disable_tester(args) -> None:
@@ -121,8 +152,9 @@ def main() -> int:
     p.add_argument("--label", required=True)
     p.add_argument("--codebook", required=True)
     p.add_argument("--marks")
+    p.add_argument("--no-embed", action="store_true", help="skip the paid embedding of the codes")
     p.set_defaults(run=add_tester)
-    for name, run in (("disable-tester", disable_tester), ("new-code", new_code)):
+    for name, run in (("disable-tester", disable_tester), ("new-code", new_code), ("embed-codes", embed_codes)):
         p = sub.add_parser(name)
         p.add_argument("--label", required=True)
         p.set_defaults(run=run)

@@ -90,6 +90,15 @@ export function errorStatus(err: unknown): number | null {
   return match ? Number(match[1]) : null;
 }
 
+/** The filename in a Content-Disposition header, else tagging-export-YYYY-MM-DD.json (local date). */
+function exportFilename(disposition: string | null): string {
+  const match = disposition ? /filename="?([^";]+)"?/i.exec(disposition) : null;
+  if (match) return match[1];
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `tagging-export-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}.json`;
+}
+
 export const api = {
   health: () => request<{ ok: boolean; hosted: boolean }>("/health"),
   login: (code: string) =>
@@ -200,7 +209,8 @@ export const api = {
   dismissProposal: (id: number) => request<Proposal>(`/proposals/${id}/dismiss`, { method: "POST" }),
   rollbackProposal: (id: number) => request<Proposal>(`/proposals/${id}/rollback`, { method: "POST" }),
 
-  /** Saves GET /export as tagging-export.json; a fetch, so the sign-in header goes with it. */
+  /** Saves GET /export under the server's filename (else tagging-export-<today>.json); a fetch,
+   * so the sign-in header goes with it. */
   downloadExport: async (): Promise<void> => {
     const res = await fetch(`${BASE}/export`, { headers: authHeaders() });
     if (!res.ok) {
@@ -211,7 +221,7 @@ export const api = {
     const url = URL.createObjectURL(await res.blob());
     const link = document.createElement("a");
     link.href = url;
-    link.download = "tagging-export.json";
+    link.download = exportFilename(res.headers.get("Content-Disposition"));
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 0);
   },

@@ -288,9 +288,12 @@ def add_tester(
     codebook: dict,
     marks_in: list[dict] | None,
     source_file: str = "admin.py add-tester",
+    embed_client: embeddings.EmbeddingClient | None = None,
 ) -> tuple[Tester, str]:
     """Creates a tester's workspace in one transaction and returns the tester and the plain
-    access code, which is stored only as a hash."""
+    access code, which is stored only as a hash. With embed_client, then embeds the imported
+    codes' queries (paid), so find-more works; without it they stay stale until
+    embed_tester_codes."""
     names = _names()
     schema = schema_for_label(label)
     facilitator_ids = _checked_marks(admin_engine, marks_in)
@@ -328,7 +331,41 @@ def add_tester(
             finally:
                 db_t.close()
     tester = Tester(id=row.id, label=label, schema_name=schema, code_hash=hash_code(code), created_at=row.created_at)
+    if embed_client is not None:
+        embed_tester_codes(admin_engine, label, embed_client)
     return tester, code
+
+
+def _schema_of(admin_engine: Engine, label: str) -> str:
+    with _admin_session(admin_engine) as db:
+        schema = db.scalars(select(Tester.schema_name).where(Tester.label == label)).first()
+    if schema is None:
+        raise LookupError(f"no tester labelled {label!r}")
+    return check_schema_name(schema)
+
+
+def estimate_tester_code_tokens(admin_engine: Engine, label: str) -> dict:
+    """The tester's stale codes (active codes of their current codebook with no current query
+    vector) and the tokens embedding them would take."""
+    schema = _schema_of(admin_engine, label)
+    with use_schema(schema), embeddings.stored_through(admin_engine), TaggingSession(bind=admin_engine) as db_t:
+        stale = embeddings._stale_codes(db_t)
+        tokens = sum(embeddings._estimate_tokens(t) for t in embeddings._code_texts(db_t, stale))
+    return {
+        "stale_codes": len(stale),
+        "est_tokens": tokens,
+        "est_usd": tokens * get_config().embeddings.usd_per_million_tokens / 1_000_000,
+    }
+
+
+def embed_tester_codes(admin_engine: Engine, label: str, client: embeddings.EmbeddingClient) -> dict:
+    """Embeds the queries of the tester's stale codes into their schema (paid). Returns
+    {codes, tokens}."""
+    schema = _schema_of(admin_engine, label)
+    with use_schema(schema), embeddings.stored_through(admin_engine), TaggingSession(bind=admin_engine) as db_t:
+        code_ids = sorted(embeddings.stale_code_ids(db_t))
+        tokens = embeddings.embed_codes(db_t, client, code_ids)
+    return {"codes": len(code_ids), "tokens": tokens}
 
 
 def find_tester(engine: Engine, code: str) -> Tester | None:
@@ -467,8 +504,20 @@ def rebuild_combined_view(admin_engine: Engine) -> None:
         _rebuild_combined(conn)
 
 
+# A spreadsheet runs a cell starting with one of these as a formula.
+_FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_cell(value: object) -> object:
+    if isinstance(value, str) and value.startswith(_FORMULA_STARTS):
+        return "'" + value
+    return value
+
+
 def export_judgments(admin_engine: Engine, out: Path) -> int:
-    """Writes the combined view as UTF-8 CSV with a header row; returns the row count."""
+    """Rebuilds the combined view, then writes it as UTF-8 CSV with a header row; returns the
+    row count. Text cells that a spreadsheet would read as a formula get a leading '."""
+    rebuild_combined_view(admin_engine)
     with admin_engine.connect() as conn:
         result = conn.execute(
             text(
@@ -481,5 +530,5 @@ def export_judgments(admin_engine: Engine, out: Path) -> int:
     with Path(out).open("w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(header)
-        writer.writerows(rows)
+        writer.writerows([_csv_cell(v) for v in row] for row in rows)
     return len(rows)
