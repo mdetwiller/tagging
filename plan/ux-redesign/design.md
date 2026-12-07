@@ -237,6 +237,8 @@ within these rules.)
   corrections, drift disagreements). It is stored as a Yes with an edge-case flag. The export
   marks it, so provenance keeps the distinction. Edge cases go to Jev as boundary examples,
   separate from starred best examples.
+- Agreement in the header and code list is agreement on the current version; the rule is in
+  8a ("Agreement everywhere means the current version").
 - "Done reviewing" is renamed "Check for drift".
 - Needs review threshold is 5 corrections (today `bulk.correction_warn_at` is 3).
 - A name or definition edit re-embeds that code's query automatically, so Find more never
@@ -269,10 +271,11 @@ embeddings prompt, "Check for drift" rename).
   whenever it was given, paired with Jev's call under the current version. That call is the
   newest AI row written at or after the code's last change (any AI row with no change since
   import), which includes an exactly accepted proposal's test answers, sample reruns, Find more
-  and bulk calls made since; else, when the newest accepted proposal's Jev test asked the
-  question the code now reads (`drift.test_mismatch`: test finished, accepted unedited with
-  every proposed part, code unchanged since) but the accept wrote no test calls, that test's
-  answer to the proposed question. A verdict with neither is left out and counted as
+  and bulk calls made since; else, when the newest accepted proposal's Jev test finished and
+  asked, as its proposed question, the question the code now reads (each of name, definition,
+  include and exclude equals the proposed value, else the proposal's base; the threshold is not
+  compared, because it is not part of the question) and the accept wrote no test calls (a
+  partial or threshold-edited accept), that test's answer to the proposed question. A verdict with neither is left out and counted as
   `skipped`. Jev yes is at or above the current threshold; an edge case is a yes. The hover
   reads "N verdicts compared with Jev's calls on the current version", plus "M older calls
   left out" when any were skipped; with no pairs the header says "No verdicts to compare with

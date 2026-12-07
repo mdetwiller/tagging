@@ -11,7 +11,7 @@ from ..config import get_config
 from ..db import CorticoSession
 from ..models import Code, Coding, DriftProposal, HighlightStatus, ProposalScore, RunHighlight, SearchRun
 from ..models_cortico import Conversation, Highlight
-from . import embeddings, marks, search_run
+from . import embeddings, marks, rules, search_run
 from .codebook_edit import CodeNotFound
 
 Status = Literal["not_started", "in_progress", "completed"]
@@ -226,16 +226,32 @@ def agreement(db: Session, code_id: int) -> dict:
     return agreement_stats((human, ai) for _, human, ai in _human_ai_pairs(db, code_id))
 
 
+QUESTION_FIELDS = ("name", "definition", "include", "exclude")
+
+
+def _asks_tested_question(db: Session, proposal: DriftProposal, code: Code) -> bool:
+    """Whether the proposal's finished Jev test asked, as its proposed ("new") question, the
+    question the code reads now: each of name, definition, include and exclude equals the
+    proposed value, else the proposal's base. The threshold is not part of the question; a call
+    is compared with the current threshold when read."""
+    if proposal.score_status != "done":
+        return False
+    base, proposed = dict(proposal.base or {}), dict(proposal.proposed or {})
+    include, exclude = rules.current_rules(db, code.id)
+    current = {"name": code.name, "definition": code.definition, "include": include, "exclude": exclude}
+    return all(current[f] == proposed.get(f, base.get(f)) for f in QUESTION_FIELDS)
+
+
 def agreement_current_many(db: Session, codes: Iterable[Code]) -> dict[int, dict]:
     """code_id -> {n, percent_match, kappa, skipped}: agreement on the current version. Each
     non-facilitator highlight's latest human verdict for the code is paired with Jev's call
     under the current version: the newest AI row written at or after the code's last change
     (`bulk_unlock.last_change_at`; any AI row when there is none), else, when the newest
-    accepted proposal's test asked the question the code now reads (`drift.test_mismatch`) and
-    the accept wrote no test calls, that test's answer to the proposed question. Verdicts with
+    accepted proposal's finished test asked the question the code now reads
+    (`_asks_tested_question`) and the accept wrote no test calls, that test's answer to the
+    proposed question. Verdicts with
     neither are counted in `skipped`. Jev yes is a probability at or above the code's current
     threshold."""
-    from . import drift
     from .bulk_unlock import last_change_at
 
     codes = list(codes)
@@ -271,6 +287,7 @@ def agreement_current_many(db: Session, codes: Iterable[Code]) -> dict[int, dict
             if (code_id, hid) not in calls or row_id > calls[(code_id, hid)][0]:
                 calls[(code_id, hid)] = (row_id, p)
 
+    codes_by_id = {c.id: c for c in codes}
     newest_accepted: dict[int, DriftProposal] = {}
     for proposal in db.scalars(
         select(DriftProposal).where(DriftProposal.code_id.in_(ids), DriftProposal.status == "accepted")
@@ -279,7 +296,7 @@ def agreement_current_many(db: Session, codes: Iterable[Code]) -> dict[int, dict
             newest_accepted[proposal.code_id] = proposal
     tested: dict[int, dict[int, float]] = {}
     for code_id, proposal in newest_accepted.items():
-        if (proposal.applied or {}).get("test_calls_written") or drift.test_mismatch(db, proposal) is not None:
+        if (proposal.applied or {}).get("test_calls_written") or not _asks_tested_question(db, proposal, codes_by_id[code_id]):
             continue
         answers: dict[int, float] = {}
         for hid, p in db.execute(

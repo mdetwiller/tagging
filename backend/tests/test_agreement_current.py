@@ -166,9 +166,31 @@ def test_tested_proposal_without_written_calls_uses_its_new_answers(db, setup, m
     assert _current(db, setup) == _stats(pairs)
 
 
-def test_edited_accept_skips_the_test_answers(db, setup):
+def test_threshold_edited_accept_uses_the_new_answers_at_the_edited_threshold(db, setup):
     _score(db, setup)
     drift.accept(db, setup["proposal"], ["threshold", "rules"], {"threshold": 0.65})
+    assert _current(db, setup) == _stats([(h, p >= 0.65) for h, p in zip(HUMANS, NEW)])
+
+
+def test_rules_only_accept_uses_the_new_answers(db, setup):
+    _score(db, setup)
+    drift.accept(db, setup["proposal"], ["rules"])
+    assert _current(db, setup) == _stats([(h, p >= 0.5) for h, p in zip(HUMANS, NEW)])
+
+
+def test_partial_accept_leaving_out_the_proposed_definition_skips(db, setup):
+    p = db.get(DriftProposal, setup["proposal"])
+    p.proposed = {**p.proposed, "definition": "People in power ignore what they hear."}
+    db.commit()
+    _score(db, setup)
+    drift.accept(db, setup["proposal"], ["threshold", "rules"])
+    assert _current(db, setup) == _stats([], skipped=8)
+
+
+def test_definition_edit_after_the_accept_skips(db, setup):
+    _score(db, setup)
+    drift.accept(db, setup["proposal"], ["rules"])
+    edit_code(db, setup["code"], CodeEdit(definition="People in power ignore what they hear."))
     assert _current(db, setup) == _stats([], skipped=8)
 
 

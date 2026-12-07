@@ -378,7 +378,8 @@ Implications (Claude's, to confirm):
   and list counted only verdicts since the last change. Agreement there is now "agreement on
   the current version": every latest verdict, whenever given, against Jev's call under the
   current version (a call made since the last change, or the accepted proposal's test answer
-  when the code reads exactly as tested), with verdicts whose only call is older left out and
+  to its proposed question when the code's name, definition and rules read as that question,
+  whatever the threshold), with verdicts whose only call is older left out and
   counted in the hover. The bulk agreement warning keeps the since-the-last-change window.
 
 ## Redesigned flows, ranked (target state, revised 2026-12-06)
