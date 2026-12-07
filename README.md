@@ -33,6 +33,15 @@ Ports are fixed: backend 8010, frontend 5176 (`strictPort`; CORS allows only
 `http://localhost:5176`, and `frontend/src/lib/api.ts` hard-codes `BASE`). Don't use
 `--reload`; stop the backend by port (`lsof -ti tcp:8010 -sTCP:LISTEN | xargs kill`).
 
+## Hosted mode
+
+The same app can run online for several testers, each in a private workspace opened with an
+access code: Supabase Postgres, one backend container on AWS Lightsail and the frontend on
+Vercel. With `DATABASE_URL` unset the app stays local as described here. The researcher sets
+up the database, loads the highlights and adds testers with `backend/scripts/admin.py`
+(`--help` lists the commands). The full deploy, the costs and how to stop it are in
+`plan/hosted/runbook.md`; the design is `plan/hosted/design.md`.
+
 ## First use
 
 ### Preparing the app (researcher)
