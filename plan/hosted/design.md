@@ -103,8 +103,8 @@ Tenancy, within approach 1:
 | Frontend | Vercel, static Vite build | API base from `VITE_API_BASE`, falling back to `http://localhost:8010` for local dev. |
 | Backend | AWS, one container, desired count exactly 1 | Builder's call between Lightsail container service and ECS Fargate behind an ALB; HTTPS required. Same region as Supabase. |
 | Database | Supabase Postgres | Connect with the direct (session) connection string, not the transaction pooler, because each request sets `search_path`. |
-| Highlight vectors | Supabase Storage (private bucket) | `highlights.npy` and `highlight_ids.json`, loaded into memory at startup. |
-| Secrets | AWS secret store, passed as env vars | `DATABASE_URL`, `TYPESAFE_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `SESSION_SECRET`, Supabase Storage key. |
+| Highlight vectors | Postgres, `cortico.embedding_blob` | Loaded into memory on first use (replaces the earlier Storage idea: one store, fewer secrets). |
+| Secrets | AWS secret store, passed as env vars | `DATABASE_URL`, `TYPESAFE_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `SESSION_SECRET`. |
 
 CORS allows the Vercel production domain (and `http://localhost:5176` for local dev).
 
@@ -172,8 +172,8 @@ CORS allows the Vercel production domain (and `http://localhost:5176` for local 
 - Each tester's set is about 600 highlights. Hosted mode sets `search.sample_size` to 100
   (the user's decision); the other search, bulk and spot-check settings stay as they are.
 - Highlight vectors are embedded once for the whole corpus by the researcher (the existing
-  confirmed `POST /embeddings` flow, run locally or by the admin script), uploaded to
-  Storage, and shared by all workspaces. Find-more ranks only the tester's assigned
+  confirmed `POST /embeddings` flow, run locally or by the admin script), stored in
+  `cortico.embedding_blob`, and shared by all workspaces. Find-more ranks only the tester's assigned
   highlights.
 - Code vectors are per workspace (each tester's code text differs). They are stored in the
   tester's schema in a new table (builder names it, checked against `db/schema.sql` and the
@@ -188,7 +188,7 @@ CORS allows the Vercel production domain (and `http://localhost:5176` for local 
 `backend/scripts/admin.py`, run by the researcher against the hosted database:
 
 - `load-cortico`: copy the snapshot into the `cortico` schema (once).
-- `upload-embeddings`: push `highlights.npy` and ids to Storage.
+- `embed-highlights`: embed the loaded highlights into `cortico.embedding_blob`.
 - `add-tester --label <name> --highlights <file> --codebook <file>`: create the schema,
   tables and views, import the codebook, assign highlights, rebuild the combined view, print
   the code. Optional `--marks <file>` copies preset facilitator marks into the workspace
@@ -238,7 +238,7 @@ available to testers.
 - `admin.tester_highlight` stays, and `add-tester` assigns the whole loaded set by default.
   That keeps different sets possible later at no extra cost.
 - The ~600 highlights are embedded once by the script (well under $0.01 with
-  `text-embedding-3-small`), and the vectors are uploaded to Storage.
+  `text-embedding-3-small`), and the vectors are stored in `cortico.embedding_blob`.
 - The loader's input format is not settled until the user provides the highlights file. The
   loader maps it onto the five Cortico tables the app already reads (`models_cortico.py`), so
   the rest of the design doesn't depend on that format.
