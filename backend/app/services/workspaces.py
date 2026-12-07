@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import base64
+import csv
 import hashlib
 import hmac
 import re
 import secrets
 from collections.abc import Iterable
+from pathlib import Path
 
 import numpy as np
 from sqlalchemy import select, text, update
@@ -316,6 +318,7 @@ def add_tester(
         )
         _create_views(conn, schema, row.id)
         _grant_workspace(conn, schema)
+        _rebuild_combined(conn)
         with use_schema(schema):
             db_t = TaggingSession(bind=conn, join_transaction_mode="create_savepoint")
             try:
@@ -396,3 +399,87 @@ def rebuild_views(admin_engine: Engine) -> None:
         for tester_id, schema in _testers(conn):
             _create_views(conn, schema, tester_id)
             _grant_workspace(conn, schema)
+        _rebuild_combined(conn)
+
+
+# The researcher's combined view of every tester's human judgments.
+
+COMBINED_VIEW = "all_judgments"
+COMBINED_COLUMNS = (
+    ("tester_label", "text"),
+    ("highlight_id", "integer"),
+    ("highlight_text", "text"),
+    ("code_origin_id", "text"),
+    ("code_name", "text"),
+    ("verdict", "text"),
+    ("edge_case", "boolean"),
+    ("facilitator", "boolean"),
+    ("judged_at", "timestamp"),
+    ("cortico_codes", "text"),
+)
+
+
+def _combined_branch(tester_id: int, schema: str) -> str:
+    names = _names()
+    a, c, s = names.admin, names.cortico, check_schema_name(schema)
+    # Newest by id, as judgments.latest_by_pair and marks._current pick the current row.
+    values = {
+        "tester_label": "t.label",
+        "highlight_id": "j.highlight_id",
+        "highlight_text": "h.text",
+        "code_origin_id": "k.origin_id",
+        "code_name": "k.name",
+        "verdict": "j.status",
+        "edge_case": "coalesce(e.active, false)",
+        "facilitator": "coalesce(f.active, false)",
+        "judged_at": "j.created_at",
+        "cortico_codes": "cc.codes",
+    }
+    columns = ", ".join(f"({values[name]})::{kind} AS {name}" for name, kind in COMBINED_COLUMNS)
+    return (
+        f"SELECT {columns} FROM ("
+        f'SELECT DISTINCT ON (code_id, highlight_id) * FROM "{s}".coding '
+        "WHERE NOT is_ai_generated ORDER BY code_id, highlight_id, id DESC) j "
+        f'JOIN "{s}".code k ON k.id = j.code_id '
+        f'JOIN "{a}".tester t ON t.id = {int(tester_id)} '
+        f'LEFT JOIN "{c}".highlight h ON h.id = j.highlight_id '
+        f'LEFT JOIN (SELECT DISTINCT ON (code_id, highlight_id) code_id, highlight_id, active FROM "{s}".highlight_mark '
+        "WHERE kind = 'edge_case' ORDER BY code_id, highlight_id, id DESC) e "
+        "ON e.code_id = j.code_id AND e.highlight_id = j.highlight_id "
+        f'LEFT JOIN (SELECT DISTINCT ON (highlight_id) highlight_id, active FROM "{s}".highlight_mark '
+        "WHERE kind = 'facilitator' ORDER BY highlight_id, id DESC) f ON f.highlight_id = j.highlight_id "
+        "LEFT JOIN (SELECT highlight_id, string_agg(code_name, E'\\n' ORDER BY code_name) AS codes "
+        f'FROM "{c}".cortico_code GROUP BY highlight_id) cc ON cc.highlight_id = j.highlight_id'
+    )
+
+
+def _rebuild_combined(conn: Connection) -> None:
+    branches = [_combined_branch(tid, schema) for tid, schema in _testers(conn)]
+    if not branches:
+        empty = ", ".join(f"NULL::{kind} AS {name}" for name, kind in COMBINED_COLUMNS)
+        branches = [f"SELECT {empty} WHERE false"]
+    # Owned by the admin role and never granted to the app role: testers don't read it.
+    conn.execute(text(f'CREATE OR REPLACE VIEW "{_names().admin}".{COMBINED_VIEW} AS ' + " UNION ALL ".join(branches)))
+
+
+def rebuild_combined_view(admin_engine: Engine) -> None:
+    with admin_engine.begin() as conn:
+        _rebuild_combined(conn)
+
+
+def export_judgments(admin_engine: Engine, out: Path) -> int:
+    """Writes the combined view as UTF-8 CSV with a header row; returns the row count."""
+    with admin_engine.connect() as conn:
+        result = conn.execute(
+            text(
+                f'SELECT * FROM "{_names().admin}".{COMBINED_VIEW} '
+                "ORDER BY highlight_id, code_origin_id, tester_label"
+            )
+        )
+        rows = result.all()
+        header = list(result.keys())
+    with Path(out).open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(header)
+        writer.writerows(rows)
+    return len(rows)

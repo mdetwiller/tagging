@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import hashlib
 import json
 import os
@@ -16,9 +17,9 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 from app import main
 from app.config import get_config
 from app.db import CorticoSession, TaggingSession
-from app.models import Code, Codebook, HighlightMark, SearchRun
+from app.models import Code, Codebook, Coding, HighlightMark, SearchRun
 from app.models_cortico import Highlight
-from app.services import workspaces
+from app.services import judgments, workspaces
 
 PG_URL = os.environ.get("TAGGING_TEST_PG_URL")
 needs_pg = pytest.mark.skipif(not PG_URL, reason="needs TAGGING_TEST_PG_URL")
@@ -270,3 +271,127 @@ def test_startup_fails_orphans_per_tester(ws, monkeypatch):
         with workspaces.use_schema(tester.schema_name), TaggingSession(bind=engine) as db_t:
             statuses.append(db_t.scalar(select(SearchRun.status)))
     assert statuses == ["failed", "failed", "running"]
+
+
+def _judge(engine, tester, origin_id: str, highlight_id: int, applied: bool, edge_case: bool = False) -> None:
+    with workspaces.use_schema(tester.schema_name):
+        with TaggingSession(bind=engine) as db_t, CorticoSession(bind=engine) as db_c:
+            code_id = db_t.scalar(select(Code.id).where(Code.origin_id == origin_id))
+            judgments.judge(db_t, code_id, [highlight_id], applied, db_c=db_c, edge_case=edge_case)
+
+
+def _view_rows(engine, names) -> list[dict]:
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(f'SELECT * FROM "{names.admin}".all_judgments ORDER BY highlight_id, code_origin_id, tester_label')
+        )
+        return [dict(r._mapping) for r in rows]
+
+
+VIEW_COLUMNS = [
+    "tester_label", "highlight_id", "highlight_text", "code_origin_id", "code_name",
+    "verdict", "edge_case", "facilitator", "judged_at", "cortico_codes",
+]
+
+
+@needs_pg
+def test_combined_view_empty_without_testers(ws):
+    engine, names, _, _ = ws
+    workspaces.rebuild_combined_view(engine)
+    with engine.connect() as conn:
+        result = conn.execute(text(f'SELECT * FROM "{names.admin}".all_judgments'))
+        assert list(result.keys()) == VIEW_COLUMNS
+        assert result.all() == []
+
+
+@needs_pg
+def test_combined_view_matches_by_origin(ws):
+    engine, names, _, app_engine = ws
+    workspaces.load_cortico(engine, _fixture("highlights_small.json"))
+    codebook = _fixture("reconciled_small.json")
+    tester_a, _ = workspaces.add_tester(engine, _label("a"), codebook, [{"highlight_id": 9002}])
+    tester_b, _ = workspaces.add_tester(engine, _label("b"), codebook, None)
+    with workspaces.use_schema(tester_a.schema_name), TaggingSession(bind=engine) as db_t:
+        db_t.scalars(select(Code).where(Code.origin_id == "rc-child-a1")).one().name = "Renamed in A"
+        db_t.commit()
+    _judge(engine, tester_a, "rc-child-a1", 9002, True, edge_case=True)
+    _judge(engine, tester_b, "rc-child-a1", 9002, True)
+
+    rows = _view_rows(engine, names)
+    assert [(r["tester_label"], r["code_origin_id"], r["code_name"]) for r in rows] == [
+        (tester_a.label, "rc-child-a1", "Renamed in A"),
+        (tester_b.label, "rc-child-a1", "Digital Disconnection"),
+    ]
+    assert [(r["edge_case"], r["facilitator"]) for r in rows] == [(True, True), (False, False)]
+    assert {r["highlight_text"] for r in rows} == {"Nobody knew the bus schedule changed until the stop was empty."}
+    assert all(r["verdict"] == "applied" and r["judged_at"] is not None for r in rows)
+    with app_engine().connect() as conn:
+        with pytest.raises(ProgrammingError, match="permission denied"):
+            conn.execute(text(f'SELECT * FROM "{names.admin}".all_judgments'))
+
+
+@needs_pg
+def test_combined_view_latest_verdict(ws):
+    engine, names, _, _ = ws
+    workspaces.load_cortico(engine, _fixture("highlights_small.json"))
+    tester, _ = workspaces.add_tester(engine, _label("a"), _fixture("reconciled_small.json"), None)
+    _judge(engine, tester, "rc-child-a1", 9001, True, edge_case=True)
+    _judge(engine, tester, "rc-child-a1", 9001, False)
+    with workspaces.use_schema(tester.schema_name), TaggingSession(bind=engine) as db_t:
+        code_id = db_t.scalar(select(Code.id).where(Code.origin_id == "rc-child-a1"))
+        db_t.add(
+            Coding(
+                code_id=code_id, highlight_id=9001, conversation_id=101, is_ai_generated=True,
+                ai_probability=0.9, status="suggested", created_by=101,
+            )
+        )
+        db_t.commit()
+    rows = _view_rows(engine, names)
+    assert [(r["highlight_id"], r["verdict"], r["edge_case"]) for r in rows] == [(9001, "not_applied", False)]
+
+
+@needs_pg
+def test_combined_view_cortico_codes(ws):
+    engine, names, _, _ = ws
+    workspaces.load_cortico(engine, _fixture("highlights_small.json"))
+    tester, _ = workspaces.add_tester(engine, _label("a"), _fixture("reconciled_small.json"), None)
+    _judge(engine, tester, "rc-child-a1", 9004, True)
+    rows = _view_rows(engine, names)
+    assert [r["cortico_codes"] for r in rows] == ["Family Ties\nFood\nShared Resources"]
+
+
+@needs_pg
+def test_rebuild_views_rebuilds_combined_view(ws):
+    engine, names, _, _ = ws
+    workspaces.load_cortico(engine, _fixture("highlights_small.json"))
+    tester, _ = workspaces.add_tester(engine, _label("a"), _fixture("reconciled_small.json"), None)
+    with engine.begin() as conn:
+        conn.execute(text(f'DROP VIEW "{names.admin}".all_judgments'))
+    workspaces.rebuild_views(engine)
+    _judge(engine, tester, "rc-child-a1", 9001, True)
+    assert len(_view_rows(engine, names)) == 1
+
+
+@needs_pg
+def test_export_csv_rows(ws, tmp_path):
+    engine, names, _, _ = ws
+    workspaces.load_cortico(engine, _fixture("highlights_small.json"))
+    codebook = _fixture("reconciled_small.json")
+    tester_b, _ = workspaces.add_tester(engine, _label("b"), codebook, None)
+    tester_a, _ = workspaces.add_tester(engine, _label("a"), codebook, None)
+    _judge(engine, tester_b, "rc-child-a1", 9004, False)
+    _judge(engine, tester_a, "rc-child-a1", 9004, True)
+    _judge(engine, tester_a, "rc-child-a1", 9001, True)
+    out = tmp_path / "judgments.csv"
+    assert workspaces.export_judgments(engine, out) == 3
+    with out.open(encoding="utf-8", newline="") as f:
+        reader = csv.reader(f)
+        header = next(reader)
+        rows = list(reader)
+    assert header == VIEW_COLUMNS
+    assert [(r[1], r[0], r[5]) for r in rows] == [
+        ("9001", tester_a.label, "applied"),
+        ("9004", tester_a.label, "applied"),
+        ("9004", tester_b.label, "not_applied"),
+    ]
+    assert rows[1][9] == "Family Ties\nFood\nShared Resources"

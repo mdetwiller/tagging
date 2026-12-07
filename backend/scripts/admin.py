@@ -99,14 +99,11 @@ def migrate(args) -> None:
 
 def rebuild_views(args) -> None:
     workspaces.rebuild_views(_engine())
-    print("Every tester's Cortico views are rebuilt.")
+    print("Every tester's Cortico views and the combined judgments view are rebuilt.")
 
 
 def export_judgments(args) -> None:
-    export = getattr(workspaces, "export_judgments", None)
-    if export is None:
-        raise SystemExit("export-judgments needs the combined judgments view, which isn't built yet.")
-    rows = export(_engine(), Path(args.out))
+    rows = workspaces.export_judgments(_engine(), Path(args.out))
     print(f"Wrote {rows} rows to {args.out}.")
 
 
