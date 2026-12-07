@@ -146,9 +146,8 @@ CORS allows the Vercel production domain (and `http://localhost:5176` for local 
   that schema. Every direct `TaggingSession()` and `CorticoSession()` use outside a request goes
   through one helper that takes the tester.
 - In-memory run state (`_start_lock`, `_threads`, `_cancel`, `_score_threads`) becomes keyed
-  by tester, so "one Jev job at a time" holds per tester. A global cap,
-  `jev.max_concurrent_jobs` in `config.yaml`, limits how many testers run Jev at once;
-  starting past it returns 409 with a clear message.
+  by tester, so "one Jev job at a time" holds per tester. There is no cap across testers and
+  no Jev budget (the user's decision); TypeSafe 429s are handled by the existing backoff.
 - Startup runs `fail_orphaned_runs` and `fail_orphaned_scores` for every tester schema.
 - Frontend localStorage keys gain the tester id, so two testers on one browser don't share
   review-session counts or drafts.
@@ -170,6 +169,8 @@ CORS allows the Vercel production domain (and `http://localhost:5176` for local 
 
 ### 5.5 Embeddings and paid calls
 
+- Each tester's set is about 600 highlights. Hosted mode sets `search.sample_size` to 100
+  (the user's decision); the other search, bulk and spot-check settings stay as they are.
 - Highlight vectors are embedded once for the whole corpus by the researcher (the existing
   confirmed `POST /embeddings` flow, run locally or by the admin script), uploaded to
   Storage, and shared by all workspaces. Find-more ranks only the tester's assigned
@@ -196,8 +197,9 @@ CORS allows the Vercel production domain (and `http://localhost:5176` for local 
 - `disable-tester`, `new-code` (replace a lost code), `export-judgments` (CSV of the
   combined view).
 
-In the hosted frontend, "Researcher setup" (codebook import, full embedding) is hidden;
-those happen through the script. Getting started, topic editing and everything else stays
+In hosted mode testers can't import a codebook or start the full embedding: "Researcher
+setup" is hidden and the import and full-embed routes return 403. Those happen only through
+the script (the user's decision). Getting started, topic editing and everything else stays
 available to testers.
 
 ### 5.7 Local development and tests
@@ -216,14 +218,17 @@ available to testers.
 - How `create_all` targets a schema (`schema_translate_map` or `search_path` at create time).
 - Whether `pytest` moves to a dev requirements file.
 
-## 7. Open questions for the user
+## 7. Decisions from the user (2026-12-06)
 
-1. **Highlight sets:** roughly how many highlights per tester, and do testers' sets
-   overlap? Search, sample, bulk-unlock and spot-check settings in `config.yaml` are tuned
-   for 4,847 highlights; a set of a few hundred makes a 200-highlight sample cover most of
-   it. Overlap decides whether the combined view compares testers on the same highlights.
-   Also: the file format the sets arrive in.
-2. **Jev budget:** should each tester have a cap on Jev runs (for example, no bulk runs, or
-   a request budget), given a bulk run over a full set is one request per highlight?
-3. **Data hosting:** may Cortico transcript text be stored on Supabase and AWS, and in which
-   region? Today it stays on the laptop.
+- Testers can't import a codebook; the researcher works through the script.
+- About 600 highlights per tester; sample runs draw 100.
+- No cap on Jev runs.
+- Cortico transcript text may be hosted on Supabase and AWS. The highlights already exist in
+  Cortico; no highlighting pipeline is run.
+
+## 8. Open question
+
+- The tester highlight sets are not in this repo. What file holds them, and are they in
+  `acp_pipeline_snapshot.db` (so a set is a list of highlight ids), or are they new
+  highlights that must be loaded into the `cortico` schema and embedded (a small OpenAI
+  embedding cost)? Do testers' sets overlap?
