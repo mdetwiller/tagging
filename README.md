@@ -36,7 +36,7 @@ Ports are fixed: backend 8010, frontend 5176 (`strictPort`; CORS allows only
 ## Hosted mode
 
 The same app can run online for several testers, each in a private workspace opened with an
-access code: Supabase Postgres, one backend container on AWS Lightsail and the frontend on
+access code: Supabase Postgres, one backend container on Render and the frontend on
 Vercel. With `DATABASE_URL` unset the app stays local as described here. The researcher sets
 up the database, loads the highlights and adds testers with `backend/scripts/admin.py`
 (`--help` lists the commands). The full deploy, the costs and how to stop it are in
