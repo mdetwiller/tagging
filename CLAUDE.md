@@ -18,12 +18,13 @@ Milestones 1 and 2 (drift proposals), highlight marks (facilitator turns, stars)
 
 | Purpose | Command |
 |---|---|
-| Setup (backend) | `cd backend && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt` |
+| Setup (backend) | `cd backend && python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt` (`requirements.txt` is the runtime set; `requirements-dev.txt` adds pytest) |
 | Setup (frontend) | `cd frontend && npm install` |
-| Run backend | `cd backend && .venv/bin/uvicorn app.main:app --port 8010` (no `--reload`; `GET /health` returns `{"ok":true}`) |
+| Run backend | `cd backend && .venv/bin/uvicorn app.main:app --port 8010` (no `--reload`; `GET /health` returns `{"ok":true,"hosted":false}`, and `"hosted":true` only when `DATABASE_URL` is set) |
 | Stop backend | `lsof -ti tcp:8010 -sTCP:LISTEN \| xargs kill` (stop by port, because `--reload` workers orphan and don't show as uvicorn; `-sTCP:LISTEN` matters, because without it the Claude app's browser connection to the backend is listed too and gets killed) |
 | Run frontend | `cd frontend && npm run dev`, then open http://localhost:5176 |
-| Test | `cd backend && .venv/bin/python -m pytest -q` (437 passed, 1 skipped, about 25 s) |
+| Test | `cd backend && .venv/bin/python -m pytest -q` (440 passed, 1 skipped, about 25 s) |
+| Test on Postgres | `docker run -d --name tagging-pg -p 54329:5432 -e POSTGRES_PASSWORD=test postgres:16` once, then `cd backend && TAGGING_TEST_PG_URL=postgresql+psycopg://postgres:test@localhost:54329/postgres .venv/bin/python -m pytest -q` (same counts, about 45 s). Tagging tables go to a fresh schema `t_test_<random>` (`TAGGING_TEST_PG_SCHEMA`, set by `tests/conftest.py`, applied with `SET LOCAL search_path` in a `TaggingSession` `after_begin` listener), dropped at the end; Cortico stays the SQLite snapshot. `TAGGING_TEST_PG_URL` never makes the app hosted. |
 | Typecheck | `cd frontend && npx tsc -b --noEmit` |
 | Lint | `cd frontend && npm run lint` (oxlint; exits 0 with no warnings) |
 | Build | `cd frontend && npm run build` |
@@ -31,7 +32,8 @@ Milestones 1 and 2 (drift proposals), highlight marks (facilitator turns, stars)
 
 - **Ports are fixed:** backend 8010, frontend 5176 (`strictPort`), because CORS allows only `http://localhost:5176` and `frontend/src/lib/api.ts` hard-codes `BASE = "http://localhost:8010"`.
 - **Never use ports 8000/5173** (Notes in the Margin) **or 5174/5175** (Codestormer), because those apps run beside this one and hold the user's data.
-- **Tests never call the network** and need no real keys. Jev and OpenAI are faked. They do read the real snapshot, read-only.
+- **Tests never call the network** and need no real keys. Jev and OpenAI are faked. They do read the real snapshot, read-only. The Postgres run talks only to the local Docker database named in `TAGGING_TEST_PG_URL`.
+- **Hosted mode:** setting `DATABASE_URL` (Postgres) makes `Config.hosted` true: both engines use it, `search.sample_size` becomes `hosted.sample_size` (100), and CORS allows `hosted.allowed_origins` (`backend/config.yaml`, read as `config.hosted_settings`). Without it the app is local and unchanged.
 - **The tests' databases:** `tests/conftest.py` sets `TAGGING_DB_PATH`, `TAGGING_EMBEDDINGS_DIR` and `TAGGING_TOPICS_DIR` to temp paths with `setdefault`. Never export any of them in your shell pointing at the real `db/tagging.db`, `data/embeddings/` or `data/topics/`, because tests would write into them.
 - **Gaps:** there is no backend lint or typecheck and no frontend tests.
 

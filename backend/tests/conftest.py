@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import sys
 import tempfile
 from pathlib import Path
@@ -15,15 +16,42 @@ os.environ.setdefault("TAGGING_EMBEDDINGS_DIR", os.path.join(tempfile.mkdtemp(),
 # And for topic pipeline runs and their read cache.
 os.environ.setdefault("TAGGING_TOPICS_DIR", os.path.join(tempfile.mkdtemp(), "topics"))
 
+# Postgres mode: with TAGGING_TEST_PG_URL set, Tagging-owned tables go to a fresh schema on
+# that server, dropped at the end of the session. Cortico stays the SQLite snapshot.
+_PG_URL = os.environ.get("TAGGING_TEST_PG_URL")
+if _PG_URL:
+    from sqlalchemy import create_engine, text
+
+    os.environ["TAGGING_TEST_PG_SCHEMA"] = f"t_test_{secrets.token_hex(6)}"
+    # libpq tags this run's connections, so teardown can end any a test leaked.
+    os.environ["PGAPPNAME"] = os.environ["TAGGING_TEST_PG_SCHEMA"]
+    _admin_engine = create_engine(_PG_URL)
+    with _admin_engine.begin() as _conn:
+        _conn.execute(text(f'CREATE SCHEMA "{os.environ["TAGGING_TEST_PG_SCHEMA"]}"'))
+
 import pytest  # noqa: E402
 
 from app import models  # noqa: E402, F401  registers tables on Base
-from app.db import Base, tagging_engine  # noqa: E402
+from app.db import create_tagging_tables, pg_test_schema, tagging_engine  # noqa: E402
 
 
 @pytest.fixture(autouse=True, scope="session")
 def _create_tagging_tables():
-    Base.metadata.create_all(bind=tagging_engine)
+    create_tagging_tables()
+    yield
+    schema = pg_test_schema()
+    if schema:
+        tagging_engine.dispose()
+        with _admin_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    "WHERE application_name = :name AND pid <> pg_backend_pid()"
+                ),
+                {"name": schema},
+            )
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        _admin_engine.dispose()
 
 
 @pytest.fixture(autouse=True)

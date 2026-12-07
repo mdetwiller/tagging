@@ -64,3 +64,10 @@ bulk:  # bulk tagging: one code asked about every highlight
   spot_check_below_threshold: 5  # random unjudged highlights the bulk run called below the threshold
   correction_warn_at: 5  # corrections on a bulk-tagged code before the flag turns to a warning
   page_size: 50  # highlights per page in the Tagged page's list of tagged highlights you haven't judged
+
+hosted:  # applies only when DATABASE_URL is set (one Postgres schema per tester)
+  sample_size: 100  # replaces search.sample_size when hosted
+  allowed_origins: ["http://localhost:5176"]  # CORS origins when hosted
+  token_ttl_hours: 720  # how long a tester's sign-in token lasts
+  login_max_failures: 10  # wrong access codes from one client IP before 429
+  login_window_seconds: 600  # window for login_max_failures

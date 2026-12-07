@@ -1,41 +1,91 @@
 from __future__ import annotations
 
-from sqlalchemy import create_engine, event
+import os
+import re
+
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
 from .config import get_config
 
 config = get_config()
 
-# mode=ro&immutable=1 makes SQLite itself refuse writes to the snapshot; query_only is a
-# second guard. Never add() or commit() through CorticoSession.
-cortico_engine = create_engine(
-    f"sqlite:///file:{config.cortico_db_abspath}?mode=ro&immutable=1&uri=true",
-    connect_args={"check_same_thread": False},
-)
+SCHEMA_NAME = re.compile(r"^t_[a-z0-9_]{1,40}$")
 
 
-@event.listens_for(cortico_engine, "connect")
-def _enforce_query_only(dbapi_connection, _record):
-    dbapi_connection.execute("PRAGMA query_only = ON;")
+def check_schema_name(schema: str) -> str:
+    """The name, if it is safe to put double-quoted into SQL; ValueError otherwise."""
+    if not SCHEMA_NAME.match(schema):
+        raise ValueError(f"invalid schema name: {schema!r}")
+    return schema
+
+
+def _postgres_engine(url: str):
+    return create_engine(url, pool_pre_ping=True)
+
+
+if config.hosted:
+    cortico_engine = _postgres_engine(config.database_url)
+else:
+    # mode=ro&immutable=1 makes SQLite itself refuse writes to the snapshot; query_only is a
+    # second guard. Never add() or commit() through CorticoSession.
+    cortico_engine = create_engine(
+        f"sqlite:///file:{config.cortico_db_abspath}?mode=ro&immutable=1&uri=true",
+        connect_args={"check_same_thread": False},
+    )
+
+    @event.listens_for(cortico_engine, "connect")
+    def _enforce_query_only(dbapi_connection, _record):
+        dbapi_connection.execute("PRAGMA query_only = ON;")
 
 
 CorticoSession = sessionmaker(bind=cortico_engine, autoflush=False, autocommit=False)
 CorticoBase = declarative_base()
 
-tagging_engine = create_engine(
-    f"sqlite:///{config.tagging_db_abspath}",
-    connect_args={"check_same_thread": False},
-)
+# TAGGING_TEST_PG_URL is for tests only and never makes the app hosted.
+_tagging_pg_url = config.database_url or os.environ.get("TAGGING_TEST_PG_URL") or None
 
+if _tagging_pg_url:
+    tagging_engine = _postgres_engine(_tagging_pg_url)
+else:
+    tagging_engine = create_engine(
+        f"sqlite:///{config.tagging_db_abspath}",
+        connect_args={"check_same_thread": False},
+    )
 
-@event.listens_for(tagging_engine, "connect")
-def _enable_foreign_keys(dbapi_connection, _record):
-    dbapi_connection.execute("PRAGMA foreign_keys = ON;")
+    @event.listens_for(tagging_engine, "connect")
+    def _enable_foreign_keys(dbapi_connection, _record):
+        dbapi_connection.execute("PRAGMA foreign_keys = ON;")
 
 
 TaggingSession = sessionmaker(bind=tagging_engine, autoflush=False, autocommit=False)
 Base = declarative_base()
+
+
+def pg_test_schema() -> str | None:
+    """The Postgres schema the test suite runs in (TAGGING_TEST_PG_SCHEMA), else None."""
+    schema = os.environ.get("TAGGING_TEST_PG_SCHEMA") if _tagging_pg_url else None
+    return check_schema_name(schema) if schema else None
+
+
+def set_search_path(connection, schema: str) -> None:
+    # SET LOCAL only: a plain SET would outlive the transaction on a pooled connection.
+    connection.execute(text(f'SET LOCAL search_path TO "{check_schema_name(schema)}", public'))
+
+
+@event.listens_for(TaggingSession, "after_begin")
+def _test_schema_search_path(_session, _transaction, connection):
+    schema = pg_test_schema()
+    if schema:
+        set_search_path(connection, schema)
+
+
+def create_tagging_tables() -> None:
+    with tagging_engine.begin() as connection:
+        schema = pg_test_schema()
+        if schema:
+            set_search_path(connection, schema)
+        Base.metadata.create_all(bind=connection)
 
 
 def get_cortico_db():

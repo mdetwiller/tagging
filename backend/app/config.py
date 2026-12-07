@@ -117,6 +117,14 @@ class BulkConfig(BaseModel):
     page_size: int
 
 
+class HostedConfig(BaseModel):
+    sample_size: int = 100
+    allowed_origins: list[str] = ["http://localhost:5176"]
+    token_ttl_hours: int = 720
+    login_max_failures: int = 10
+    login_window_seconds: int = 600
+
+
 class Config(BaseModel):
     user_id: int
     cortico_db_path: str
@@ -127,6 +135,13 @@ class Config(BaseModel):
     drift: DriftConfig
     topics: TopicsConfig
     bulk: BulkConfig
+    hosted_settings: HostedConfig = HostedConfig()
+    # Only DATABASE_URL makes the app hosted; TAGGING_TEST_PG_URL never does.
+    database_url: str | None = None
+
+    @property
+    def hosted(self) -> bool:
+        return bool(self.database_url)
 
     @property
     def cortico_db_abspath(self) -> Path:
@@ -162,4 +177,9 @@ def get_config() -> Config:
         raw["topics"]["dir"] = os.environ["TAGGING_TOPICS_DIR"]
     if os.environ.get("TAGGING_EMBEDDINGS_DIR"):
         raw["embeddings"]["dir"] = os.environ["TAGGING_EMBEDDINGS_DIR"]
-    return Config.model_validate(raw)
+    raw["hosted_settings"] = raw.pop("hosted", None) or {}
+    raw["database_url"] = os.environ.get("DATABASE_URL") or None
+    config = Config.model_validate(raw)
+    if config.hosted:
+        config.search.sample_size = config.hosted_settings.sample_size
+    return config

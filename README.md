@@ -11,7 +11,7 @@ writes goes to `db/tagging.db` (override with `TAGGING_DB_PATH`) and `data/embed
 ## Setup
 
 ```
-cd backend && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+cd backend && python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 cd frontend && npm install
 ```
 
