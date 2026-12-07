@@ -1,7 +1,7 @@
 # Hosted mode: deploy runbook
 
 This runbook puts the Tagging app online for several testers. The database is Supabase
-Postgres, the backend is one container on an AWS Lightsail container service, and the
+Postgres, the backend is one container on a Render web service, and the
 frontend is a static Vite build on Vercel. Each tester opens the Vercel URL, types the access
 code the researcher gave them, and works in a private workspace; the researcher reads every
 tester's verdicts through `admin.all_judgments` and `export-judgments`. Design:
@@ -14,14 +14,14 @@ tester's verdicts through `admin.all_judgments` and `export-judgments`. Design:
   such a step without the user's go-ahead for that step; one go-ahead never covers the next.
 - **Secrets are never pasted into chat and never committed.** Export them in your own terminal
   (the commands below read them from the environment), or paste them straight into the
-  Supabase, Lightsail or Vercel console. Claude checks them by name only (for example
+  Supabase, Render or Vercel dashboard. Claude checks them by name only (for example
   `test -n "$SESSION_SECRET" && echo set`).
 - Commands are one line each. Replace every `<angle bracket>` placeholder. Commands run from
   the Tagging repository root unless they start with `cd`.
 - `data/` is gitignored, so a git worktree has no `data/cortico/`. Run the admin script from
   the main checkout (`Tagging/backend`), or pass the highlights file's absolute path.
 - Pick one region and use it everywhere (`<region>`, for example `us-east-1`). It must be a
-  region that offers both Supabase and Lightsail container services, because every request
+  Supabase region next to a Render region (`us-east-1` sits by Render's Virginia), because every request
   crosses from the container to the database.
 
 ## Values you will collect
@@ -30,13 +30,13 @@ tester's verdicts through `admin.all_judgments` and `export-judgments`. Design:
 |---|---|---|
 | `<region>` | Your choice (step 1) | No |
 | `<project-ref>` | Supabase project URL, `https://supabase.com/dashboard/project/<project-ref>` | No |
-| `<pooler-host>` | Supabase "Connect" dialog, Session pooler, for example `aws-0-<region>.pooler.supabase.com` | No |
+| `<pooler-host>` | Supabase "Connect" dialog, "Direct", then the Session pooler method, for example `aws-1-<region>.pooler.supabase.com` (the `aws-N` number varies by project) | No |
 | `<db-password>` | Supabase project's database password (the `postgres` user) | Yes |
 | `APP_DB_PASSWORD` | `openssl rand -base64 24 \| tr -d '/+='` (step 2) | Yes |
 | `SESSION_SECRET` | `openssl rand -hex 32` (step 7) | Yes |
 | `TYPESAFE_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL` | Your existing keys | Yes (`OPENAI_BASE_URL` is not, but keep it with the keys) |
 | `<vercel-domain>` | Vercel production domain (step 5), for example `tagging-xyz.vercel.app` | No |
-| `<lightsail-domain>` | Lightsail public domain (step 7), for example `tagging-api.abc123.<region>.cs.amazonlightsail.com` | No |
+| `<render-domain>` | Render service URL (step 7), for example `tagging-api.onrender.com` | No |
 
 ## 1. Supabase project (Ask first)
 
@@ -151,54 +151,20 @@ Expected: a production URL. Note the production domain, `<vercel-domain>` (for e
 `tagging-xyz.vercel.app`; see the project's "Domains" page). This first build still points at
 `http://localhost:8010`, because `VITE_API_BASE` isn't set yet; step 8 fixes that.
 
-## 6. Allow the Vercel domain, build and push the image (Ask first: creates the Lightsail service and pushes)
+## 6. Allow the Vercel domain (Ask first: a pull request to `main`)
 
-1. Add the domain to `hosted.allowed_origins` in `backend/config.yaml`, keeping the local
-   origin, and commit it on the branch:
+Add the domain to `hosted.allowed_origins` in `backend/config.yaml`, keeping the local origin,
+and update the test that pins the list (`tests/test_hosted_config.py`). Merge it to `main`
+before step 7, because Render builds the backend from `main`:
 
 ```
 allowed_origins: ["http://localhost:5176", "https://<vercel-domain>"]
 ```
 
-2. Install the AWS CLI and the Lightsail plugin on macOS, and sign in (`aws configure` or
-   `aws sso login`, your choice):
+## 7. Create the backend on Render (Ask first: a paid service; deploys)
 
-```
-brew install awscli && brew install aws/tap/lightsailctl
-```
-
-```
-aws sts get-caller-identity
-```
-
-Expected: your AWS account id. Confirm it is the account you mean to bill.
-
-3. Create the container service: one node, scale 1. **Never raise the scale above 1**,
-   because Jev runs live inside the process (run threads, cancel events and per-tester locks
-   are in memory). The equivalent on ECS Fargate is desired count 1.
-
-```
-aws lightsail create-container-service --region <region> --service-name tagging-api --power micro --scale 1
-```
-
-Expected: the service in state `PENDING`, then `READY` after a few minutes
-(`aws lightsail get-container-services --region <region> --service-name tagging-api --query 'containerServices[0].state' --output text`).
-
-4. Build the image for Lightsail's architecture (Apple silicon builds arm64 otherwise), from
-   a checkout that has the `config.yaml` commit:
-
-```
-docker build --platform linux/amd64 -t tagging-api backend
-```
-
-```
-aws lightsail push-container-image --region <region> --service-name tagging-api --label api --image tagging-api
-```
-
-Expected: a line naming the stored image, for example `:tagging-api.api.1`. The image holds
-no `.env` and no data (`backend/.dockerignore`).
-
-## 7. Deploy the container (Ask first: deploys)
+Needs: a Render account (sign up with GitHub) with access to `mdetwiller/tagging`, and a payment
+method for the instance.
 
 Generate the session secret in your own terminal and keep it in your password manager. Hosted
 startup refuses a secret shorter than 32 characters:
@@ -207,43 +173,51 @@ startup refuses a secret shorter than 32 characters:
 openssl rand -hex 32
 ```
 
-In the Lightsail console, open the `tagging-api` service, "Deployments", "Create deployment":
+In the Render dashboard, choose "New", then "Web Service", connect `mdetwiller/tagging`, and
+fill in:
 
 | Field | Value |
 |---|---|
-| Container name | `api` |
-| Image | the stored image from step 6 (for example `:tagging-api.api.1`) |
-| Open ports | `8010`, HTTP |
-| Public endpoint | container `api`, port `8010`, health check path `/health` |
+| Name | `tagging-api` (the URL becomes `https://tagging-api.onrender.com`, or with a suffix if the name is taken) |
+| Language / runtime | Docker |
+| Branch | `main` |
+| Region | Virginia (US East), next to the Supabase project in `us-east-1` |
+| Root directory | `backend` |
+| Dockerfile path | `./Dockerfile` |
+| Instance type | Starter (the smallest paid instance). **Not Free**: a free instance stops after about 15 idle minutes, which kills running Jev jobs. |
+| Instances | 1. **Never more than 1**, and no autoscaling, because Jev runs live inside the process (run threads, cancel events and per-tester locks are in memory). |
+| Health check path (Advanced) | `/health` |
+| Auto-deploy (Advanced) | Off. Deploy by hand ("Manual Deploy", "Deploy latest commit"), so every deploy is a decision. |
+
+Environment variables (paste the secret values into Render's fields directly; never write them
+to a file in the repository):
+
+| Key | Value |
+|---|---|
+| `PORT` | `8010` (the port the image listens on; Render routes HTTPS to it) |
+| `FORWARDED_ALLOW_IPS` | `*` |
 | `DATABASE_URL` | the app role's URL from step 2: `postgresql+psycopg://tagging_app.<project-ref>:<APP_DB_PASSWORD>@<pooler-host>:5432/postgres?sslmode=require` |
 | `SESSION_SECRET` | the 64 hex characters from above |
 | `TYPESAFE_API_KEY` | your TypeSafe key |
 | `OPENAI_API_KEY` | your OpenAI key |
 | `OPENAI_BASE_URL` | your OpenAI base URL |
-| `FORWARDED_ALLOW_IPS` | `*` |
 
-`FORWARDED_ALLOW_IPS=*` lets uvicorn take the client IP from Lightsail's load balancer's
-`X-Forwarded-For`. The container is reachable only through that load balancer, so the header
-can be trusted; without it every tester shares one login rate-limit bucket (the image's
-default, `127.0.0.1`, would show the balancer's address for everyone).
+`FORWARDED_ALLOW_IPS=*` lets uvicorn take the client IP from Render's proxy's
+`X-Forwarded-For`; without it every tester shares one login rate-limit bucket. A client can
+prepend its own address to that header, so the wrong-code limit slows guessing but doesn't
+stop a determined guesser; the 12-character codes are what keep guessing impractical.
 
-Paste the secret values into the console fields directly; don't write them to a file in the
-repository. Lightsail keeps them in the deployment's settings.
-
-Expected: the deployment becomes `ACTIVE`. Get the public domain:
+Create the service. Render builds the image from `backend/Dockerfile` (the image holds no
+`.env` and no data, `backend/.dockerignore`) and starts it. Expected: the deploy log ends with
+the service "Live", and:
 
 ```
-aws lightsail get-container-services --region <region> --service-name tagging-api --query 'containerServices[0].url' --output text
+curl -s https://<render-domain>/health
 ```
 
-```
-curl -s https://<lightsail-domain>/health
-```
-
-Expected: `{"ok":true,"hosted":true}`. If the deployment fails, the container log
-(`aws lightsail get-container-log --region <region> --service-name tagging-api --container-name api`)
-names the cause, for example a missing or short `SESSION_SECRET` or a refused database
-sign-in. The log never contains the secret values.
+Expected: `{"ok":true,"hosted":true}`. If the deploy fails, the service's "Logs" tab names the
+cause, for example a missing or short `SESSION_SECRET` or a refused database sign-in. The log
+never contains the secret values.
 
 ## 8. Point the frontend at the backend (Ask first: redeploys production)
 
@@ -253,7 +227,7 @@ sign-in. The log never contains the secret values.
 cd frontend && npx vercel env add VITE_API_BASE production
 ```
 
-At the prompt, enter `https://<lightsail-domain>` (no trailing slash).
+At the prompt, enter `https://<render-domain>` (no trailing slash).
 
 ```
 cd frontend && npx vercel deploy --prod
@@ -261,7 +235,8 @@ cd frontend && npx vercel deploy --prod
 
 Expected: `https://<vercel-domain>` shows the access code screen (the frontend's `GET /health`
 says hosted). If the browser console shows a CORS error, the `allowed_origins` entry in step 6
-doesn't match `https://<vercel-domain>` exactly, or the deployed image predates that commit.
+doesn't match `https://<vercel-domain>` exactly, or the running backend was built before that
+commit reached `main`.
 
 ## 9. Add testers: `admin.py add-tester` (Ask first: paid OpenAI call; the code goes to a person)
 
@@ -319,17 +294,17 @@ analyse.
 | A tester lost their code | `cd backend && .venv/bin/python scripts/admin.py new-code --label "<tester name>"` | Prints a new code. The old code stops signing in, but **sign-ins already made stay valid** until their token expires (`hosted.token_ttl_hours`, 720). |
 | A code leaked | `cd backend && .venv/bin/python scripts/admin.py disable-tester --label "<tester name>"` | Ends every sign-in for that tester at the next request. Add a new tester if they should continue. |
 | Re-embed a tester's stale codes (Ask first: paid) | `cd backend && .venv/bin/python scripts/admin.py embed-codes --label "<tester name>"` | Then redeploy the backend. |
-| After `embed-highlights` or `embed-codes` | Redeploy: Lightsail console, "Deployments", "Modify and redeploy" with the same settings (Ask first) | The backend caches vectors in memory and reloads them only on start. |
+| After `embed-highlights` or `embed-codes` | Restart: Render dashboard, the service, "Manual Deploy", "Restart service" (Ask first) | The backend caches vectors in memory and reloads them only on start. |
 | After a schema change (new table or column in the code) | `cd backend && .venv/bin/python scripts/admin.py migrate` | `create_all` in every tester schema; it only adds missing tables. A new or changed column on an existing table needs a migration plan first (CLAUDE.md §3). Deploy the new image after. |
 | Tester views look wrong | `cd backend && .venv/bin/python scripts/admin.py rebuild-views` | Rebuilds each tester's Cortico views and `admin.all_judgments`. |
-| Ship a code change (Ask first: deploys) | Rebuild and push as in step 6.4, then create a deployment with the new image (step 7's settings) | A frontend change: `cd frontend && npx vercel deploy --prod`. |
+| Ship a code change (Ask first: deploys) | Merge to `main`, then Render dashboard, "Manual Deploy", "Deploy latest commit" | A frontend change: `cd frontend && npx vercel deploy --prod`. |
 
 ## What it costs
 
 | Item | Cost |
 |---|---|
 | Supabase | Free tier: 500 MB of database, pauses after a week idle. Pro (about $25 a month) if the data outgrows 500 MB or the project must not pause. |
-| AWS Lightsail container service, micro, scale 1 | About $10 a month while the service exists, including when it is disabled. |
+| Render web service, Starter, 1 instance | Listed at about $7 a month while the service runs (check the plan picker); a suspended service isn't billed for compute. |
 | Vercel hobby | Free. |
 | OpenAI embeddings (`text-embedding-3-small`) | `embed-highlights`: well under $0.01 once. `add-tester` and `embed-codes`: a few thousand tokens each, a fraction of a cent. An edit's automatic re-embed: a few hundred tokens. |
 | OpenAI drift drafts | Per tester, capped by `drift.daily_token_cap` per day (CLAUDE.md §4). |
@@ -339,13 +314,12 @@ analyse.
 
 - **Stop testers:** run `disable-tester --label "<tester name>"` for each tester. Their sign-ins
   end at the next request; their data stays.
-- **Stop the backend:** `aws lightsail update-container-service --region <region> --service-name tagging-api --is-disabled`
-  (Ask first). This stops serving but Lightsail still bills a disabled service. To stop
-  billing, delete it: `aws lightsail delete-container-service --region <region> --service-name tagging-api`
-  (Ask first; the stored images go with it, the database does not). Re-enable with
-  `--no-is-disabled`.
-- **Roll back a bad deploy:** Lightsail console, "Deployments", pick the previous deployment
-  and redeploy it (Ask first).
+- **Stop the backend:** Render dashboard, the service, "Settings", "Suspend Web Service"
+  (Ask first). It stops serving and stops compute billing; "Resume Web Service" brings it back
+  with the same settings. "Delete Web Service" removes it (Ask first); the database is
+  unaffected.
+- **Roll back a bad deploy:** Render dashboard, the service, "Events", pick the previous
+  successful deploy and choose "Rollback" (Ask first).
 - **Frontend:** `cd frontend && npx vercel rollback` returns production to the previous build
   (Ask first); `npx vercel project rm <project>` removes it.
 - **Data stays in Supabase** through all of the above. Before deleting the Supabase project

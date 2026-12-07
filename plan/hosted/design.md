@@ -101,10 +101,10 @@ Tenancy, within approach 1:
 | Piece | Where | Notes |
 |---|---|---|
 | Frontend | Vercel, static Vite build | API base from `VITE_API_BASE`, falling back to `http://localhost:8010` for local dev. |
-| Backend | AWS, one container, desired count exactly 1 | Builder's call between Lightsail container service and ECS Fargate behind an ALB; HTTPS required. Same region as Supabase. |
+| Backend | Render web service, one container, exactly 1 instance | Built from `main` with `backend/Dockerfile`; HTTPS from Render. Virginia, next to Supabase `us-east-1`. Changed from AWS on 2026-12-07: the researcher's AWS IAM user has no Lightsail permission. |
 | Database | Supabase Postgres | Connect with the direct (session) connection string, not the transaction pooler, because each request sets `search_path`. |
 | Highlight vectors | Postgres, `cortico.embedding_blob` | Loaded into memory on first use (replaces the earlier Storage idea: one store, fewer secrets). |
-| Secrets | AWS secret store, passed as env vars | `DATABASE_URL`, `TYPESAFE_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `SESSION_SECRET`. |
+| Secrets | Render environment variables | `DATABASE_URL`, `TYPESAFE_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `SESSION_SECRET`. |
 
 CORS allows the Vercel production domain (and `http://localhost:5176` for local dev).
 

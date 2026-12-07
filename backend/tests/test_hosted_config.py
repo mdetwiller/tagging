@@ -23,7 +23,7 @@ def test_hosted_sample_size(monkeypatch):
     config = load_config()
     assert config.hosted is True
     assert config.search.sample_size == 100
-    assert config.hosted_settings.allowed_origins == ["http://localhost:5176"]
+    assert config.hosted_settings.allowed_origins == ["http://localhost:5176", "https://tagging-alpha.vercel.app"]
 
 
 def test_test_pg_url_never_makes_the_app_hosted(monkeypatch):
