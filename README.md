@@ -31,60 +31,62 @@ cd frontend && npm run dev
 Then open http://localhost:5176. `GET http://localhost:8010/health` returns `{"ok":true}`.
 Ports are fixed: backend 8010, frontend 5176 (`strictPort`; CORS allows only
 `http://localhost:5176`, and `frontend/src/lib/api.ts` hard-codes `BASE`). Don't use
-`--reload`; stop the backend by port (`lsof -ti tcp:8010 | xargs kill`).
+`--reload`; stop the backend by port (`lsof -ti tcp:8010 -sTCP:LISTEN | xargs kill`).
 
 ## First use
 
-1. Import Codestormer's `reconciled_codebook.json` in the setup panel. Codes with an empty
-   definition are flagged. Re-importing creates a new codebook; the older one stays active
-   and "current" is the newest by id. Judgments don't carry over: when the current codebook
-   has any (`human_judgments` in `GET /codebooks/current`), choosing a file first asks you
-   to confirm with "Import anyway" or "Cancel". The export covers only the current codebook
-   and lists older ones with their coding counts in `x_tagging.earlier_codebooks`.
-2. Embed the highlights and code queries. This is a paid OpenAI call
-   (`text-embedding-3-small`, about 1.02M tokens, about $0.02) behind an estimate and a
-   confirm step (`POST /embeddings` needs `{"confirm": true}`). Later runs of the job embed
-   only highlights without a vector and stale code queries.
-3. Run a sample ("Run sample (200 highlights)" in the sidebar): 200 random highlights
-   (`search.sample_size`), each judged against every active code. It needs no embeddings.
-   The code list shows each code's positives out of the sample, with ⚠ when there are fewer
-   than 5.
-4. For a code with few positives, open it and press "Find more for this code": a search in
-   that code's similarity order (every 5th pick random) until 10 positives or 200 tries. It
-   needs current embeddings; renaming a code or editing its definition makes its query stale,
-   and Find more returns 409 until you re-embed (cheap, only the stale queries).
-5. Review: accept, reject, or apply codes in bulk, then export one JSON file. A code's review
-   combines the code's current sample (the newest sample run that is not running and has an
-   answer for the code) with every Find more run for the code, listing each highlight once:
-   "Found" (AI probability at or above the code's threshold, or final yes, then final yeses
-   from elsewhere), the random sample (the sample's other highlights scored for this code,
-   and Find more's random picks), and a collapsed "Below threshold" section (Find more's other similarity
-   picks, including unscored ones). Each row is labelled sample, search or random.
+### Preparing the app (researcher)
 
-Bulk tagging: a code unlocks for bulk by either of two paths: 5 highlights judged after its latest
-refinement (a drift proposal decision, or a name, definition or rules edit), or a clean streak
-of 5 judgments that all match Jev's call (`bulk.*` in `backend/config.yaml`); the review header
-shows the progress. Then "Bulk tag" in
-its review asks Jev about that one code for every unjudged highlight (a paid run, so check the
-estimate first); "Cancel" stops it between batches, and "Resume" continues a cancelled, failed
-or incomplete run on the same row. The Bulk view shows the totals and a spot-check of random
-highlights for you to judge; "Mark complete" records the spot-check agreement and takes the code
-out of later all-codes runs. A "⚑ N corrections" flag counts your later verdicts that overturn
-Jev's bulk calls; clicking it opens a Corrections list, and "Dismiss" clears it. Editing the
-code's name, definition or rules reopens it and marks the bulk results out of date.
+The researcher tools sit behind the quiet "Researcher setup" link at the bottom of the
+sidebar (it opens by itself only when there is no codebook yet):
 
-Editing the codebook: each code has Edit (name, definition, threshold, move) and Retire.
-"+ code" above the list adds a top-level code and "+ child" under a family adds a child
-(`POST /codes`); a new code needs its query embedded ("Update embeddings") before Find more
-works for it.
+1. Import a codebook: Codestormer's `reconciled_codebook.json`, or a topic codebook written by
+   `scripts/suggest_topics.py`. Codes with an empty definition are flagged. Re-importing
+   creates a new codebook; the older one stays active and "current" is the newest by id.
+   Judgments don't carry over: when the current codebook has any, choosing a file first asks
+   you to confirm with "Import anyway" or "Cancel". The export covers only the current
+   codebook and lists older ones with their coding counts in `x_tagging.earlier_codebooks`.
+2. Embed the highlights. This is a paid OpenAI call (`text-embedding-3-small`, about 1.02M
+   tokens, about $0.02) behind an estimate and a confirm step (`POST /embeddings` needs
+   `{"confirm": true}`). After that, a renamed, redefined or new code's query is re-embedded
+   automatically.
 
-Versions (sidebar): "Save version" stores every code's name, definition, threshold, parent,
-status and include/exclude rules under a name (`POST /codebook_versions`). "Restore…" lists
-what would change (`GET /codebook_versions/{id}/diff`), then restores it: each changed field
-is a `code_revision` row, rules a `code_rules` row with source `restore`, and codes added since
-are retired. Judgments are untouched. The state just before is saved first as an "(auto)"
-version, so restoring that one undoes the restore. Only the current codebook's versions are
-listed or restorable.
+The same panel shows the drift tokens used today and "Show Getting started", which reopens
+the tester's first screen.
+
+### Testing (tester)
+
+1. **Getting started.** On a codebook with no verdicts and no sample yet, the main area lists
+   the topics with their one-line definitions. "Delete" retires a topic (nothing is deleted)
+   and "Undo" brings it back while you stay on the page; "+ Add topic" adds one with a name
+   and definition.
+2. **Run sample.** "Run sample (200 highlights)" asks Jev about 200 random highlights
+   (`search.sample_size`) against every active topic. Getting started then closes and you
+   pick a code from the list in the sidebar; the run's progress shows under "Search runs".
+3. **Judge cards.** A code's page shows one highlight at a time. Answer Yes, Edge case (it
+   belongs, but only just) or No, or press Y / E / N; ☆ (S) stars a best example and F marks
+   a facilitator turn. Jev's score shows only after your verdict. "Find more for this code"
+   and "Rerun sample" in the header add more highlights for that code.
+4. **Check for drift.** Every 10 cards the deck pauses and offers "Check for drift" (it is
+   also the filled button in the header). If your verdicts disagree with Jev, it drafts a
+   proposed change to the code (a paid OpenAI call); you can "Test with Jev", then "Accept
+   selected" or "Dismiss". See Drift proposals below.
+5. **Tag all highlights.** The five dots in the code list fill as you judge; when they are
+   full the code is Ready and "Tag all highlights" asks Jev about that code for every
+   unjudged highlight (a paid run; "Cancel" stops it and "Resume" continues it).
+6. **Spot-check.** A tagged code's page lists a few highlights from each score band, plus some
+   below the threshold. Judge at least one in each band and one below the threshold.
+7. **Mark complete.** "Mark complete" records the spot-check and moves the code to Finished.
+   A later verdict that overturns Jev's bulk call counts as a correction; at 5 corrections the
+   code shows an amber flag. "N corrections waiting" under the list opens one line per finished
+   code with corrections ("Civic life · 3"); clicking a line opens that code's corrections in
+   its header, where you rejudge them.
+
+Editing a code's name, definition or rules (in its header, or by accepting a proposal) puts a
+tagged code back to Reviewing and marks its bulk tags out of date. "Retire" in the code list
+retires the selected code. The codebook-versions panel, the batch actions bar and the child
+and move controls are no longer in the UI; their backend routes (`/codebook_versions`, ...)
+remain.
 
 Two marks on a review row:
 - "Facilitator" marks the highlight as a facilitator turn for every code: it leaves every
@@ -126,7 +128,7 @@ restored when the note is reopened. The export carries the current non-empty not
 ## Test
 
 ```
-cd backend && .venv/bin/python -m pytest -q        # 353 tests, about 20 s
+cd backend && .venv/bin/python -m pytest -q        # 420 tests (1 skipped), about 26 s
 cd frontend && npx tsc -b --noEmit && npm run lint && npm run build
 ```
 
@@ -150,8 +152,9 @@ are no frontend tests.
 
 ## Drift proposals
 
-When a code's review session ends ("Done reviewing", or leaving the code's view after at
-least 5 new judgments), the page asks for a drift proposal (`POST /codes/{id}/drift`). If
+When you press "Check for drift" (in the code header, or on the deck's pause card every 10
+cards), the page asks for a drift proposal (`POST /codes/{id}/drift`); leaving a code never
+drafts one. If
 the code has at least one disagreement (a highlight whose latest human judgment differs from
 its latest AI call at the current threshold) and no open proposal, this is one paid OpenAI
 call (`drift.model` in `backend/config.yaml`) with no cost warning. It is refused when

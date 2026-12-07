@@ -9,9 +9,9 @@ from sqlalchemy import func, select
 from app.config import get_config
 from app.db import CorticoSession, TaggingSession
 from app.main import app
-from app.models import Code, Codebook, Coding, DriftProposal
+from app.models import Code, Codebook, Coding, DriftProposal, SearchRun
 from app.models_cortico import Highlight
-from app.services import drift, judgments, rules
+from app.services import bulk_state, completion, drift, judgments, rules
 
 
 class FakeDriftClient:
@@ -465,3 +465,89 @@ def test_openai_client_uses_configured_timeout(monkeypatch):
     assert config.drift.timeout_seconds == 120
     monkeypatch.setattr(config.drift, "timeout_seconds", 42.0)
     assert drift.client_options()["timeout"] == 42.0
+
+
+CORRECTIONS_HEADING = "Corrections since the bulk run (weigh these most):"
+EDGE_TAG = "[edge case: belongs, but borderline]"
+
+
+def _tagged_with_correction(db, code_id: int, highlights) -> None:
+    """Sample disagreements on highlights 0 and 1 (judged before a done bulk run finished) and
+    one correction on highlight 5, judged after it, which sorts last by id."""
+    now = datetime.now(timezone.utc)
+    for h in highlights[:2]:
+        _ai(db, code_id, h, 0.9)
+        db.add(Coding(
+            code_id=code_id, highlight_id=h[0], conversation_id=h[1], is_ai_generated=False,
+            status="not_applied", created_by=get_config().user_id, created_at=now - timedelta(minutes=100),
+        ))
+    run = SearchRun(
+        scope_code_id=None, status="done", started_at=now - timedelta(minutes=90),
+        finished_at=now - timedelta(minutes=60),
+        summary={"kind": "bulk", "code_id": code_id, "total": 1, "answered": 1},
+    )
+    db.add(run)
+    db.flush()
+    h = highlights[5]
+    db.add(Coding(
+        code_id=code_id, highlight_id=h[0], conversation_id=h[1], is_ai_generated=True, ai_probability=0.9,
+        status="suggested", created_by=get_config().user_id, run_id=run.id, created_at=now - timedelta(minutes=80),
+    ))
+    db.add(Coding(
+        code_id=code_id, highlight_id=h[0], conversation_id=h[1], is_ai_generated=False,
+        status="not_applied", created_by=get_config().user_id, created_at=now - timedelta(minutes=10),
+    ))
+    db.commit()
+
+
+def _assert_correction_first(prompt: str, highlights) -> None:
+    correction = prompt.index(highlights[5][2])
+    assert prompt.index(CORRECTIONS_HEADING) < correction
+    assert correction < prompt.index(highlights[0][2])
+    assert correction < prompt.index(highlights[1][2])
+
+
+def test_prompt_lists_corrections_first(db, codes, highlights):
+    a = codes["A"]
+    _tagged_with_correction(db, a, highlights)
+    assert judgments.disagreements(db, a) == sorted(h[0] for h in (highlights[0], highlights[1], highlights[5]))
+    _assert_correction_first(drift.build_prompt(db, db.get(Code, a)), highlights)
+
+
+def test_dismissed_corrections_still_first(db, codes, highlights):
+    a = codes["A"]
+    _tagged_with_correction(db, a, highlights)
+    completion.dismiss_flag(db, a)
+    db.expire_all()
+    assert bulk_state.corrections(db, a) == []
+    _assert_correction_first(drift.build_prompt(db, db.get(Code, a)), highlights)
+
+
+def test_prompt_without_corrections_has_no_heading(db, codes, highlights):
+    a = codes["A"]
+    _disagree(db, a, highlights)
+    assert CORRECTIONS_HEADING not in drift.build_prompt(db, db.get(Code, a))
+
+
+def test_prompt_marks_edge_cases(db, codes, highlights):
+    a = codes["A"]
+    _ai(db, a, highlights[0], 0.2)
+    judgments.judge(db, a, [highlights[0][0]], True, edge_case=True)  # disagrees with Jev
+    _ai(db, a, highlights[1], 0.8)
+    judgments.judge(db, a, [highlights[1][0]], True, edge_case=True)  # agrees with Jev
+    prompt = drift.build_prompt(db, db.get(Code, a))
+    lines = prompt.splitlines()
+    text_line = lines.index(f"   Text: {highlights[0][2]}")
+    assert lines[text_line - 1].endswith(EDGE_TAG)
+    assert "[DISAGREEMENT]" in lines[text_line - 1]
+    assert prompt.split("## Judged highlights")[1].count(EDGE_TAG) == 1
+    assert highlights[1][2] not in prompt  # an edge case Jev agrees with feeds nothing
+
+
+def test_agreeing_edge_case_alone_drafts_nothing(db, codes, highlights):
+    a = codes["A"]
+    _ai(db, a, highlights[1], 0.8)
+    judgments.judge(db, a, [highlights[1][0]], True, edge_case=True)
+    fake = FakeDriftClient()
+    assert drift.draft(db, a, 5, fake) is None
+    assert fake.calls == []

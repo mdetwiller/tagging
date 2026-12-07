@@ -16,7 +16,7 @@ from ..db import CorticoSession, TaggingSession
 from ..models import Code, CodeRevision, Coding, DriftProposal, ProposalScore
 from ..models_cortico import Highlight
 from ..schemas import CodeEdit
-from . import judgments, marks, rules, search_run
+from . import bulk_state, judgments, marks, rules, search_run
 from .codebook_edit import CodeNotFound, edit_code
 from .export import _iso
 from .jev import HttpJevClient, JevClient, JevError, build_keyed_request, parse_keyed_noul
@@ -27,6 +27,8 @@ MAX_RULES = 8  # a researcher's own edit when accepting
 PROPOSAL_MAX_RULES = 2  # what a drafted proposal may set per list
 MAX_TOPIC_LABELS = 20
 ESTIMATED_OUTPUT_TOKENS = 1000
+CORRECTIONS_HEADING = "Corrections since the bulk run (weigh these most):"
+EDGE_TAG = "[edge case: belongs, but borderline]"
 
 CHANGE_TYPES = ("narrow", "widen", "reframe", "threshold_only", "no_change")
 # The fields each change type may set; anything else the model returns is dropped.
@@ -154,20 +156,33 @@ def _base(db: Session, code: Code) -> dict:
     }
 
 
-def _judged_examples(db: Session, code: Code, disagreeing: list[int]) -> list[tuple[int, str, float | None]]:
-    """(highlight_id, human verdict, AI probability) for human-judged highlights, disagreements
-    first, then the newest other judgments, at most max_judged_examples."""
+def _judged_examples(
+    db: Session, code: Code, disagreeing: list[int]
+) -> list[tuple[int, str, float | None, bool]]:
+    """(highlight_id, human verdict, AI probability, edge case) for human-judged highlights,
+    disagreements first in the given order, then the newest other judgments, at most
+    max_judged_examples. An edge case is left out unless it disagrees."""
     facilitator = marks.facilitator_ids(db)
+    edge = set(marks.edge_case_ids(db, code.id))
     latest = {
         hid: l
         for (_, hid), l in judgments.latest_by_pair(db, [code.id]).items()
         if l.human is not None and hid not in facilitator
     }
     disagreeing_set = set(disagreeing)
-    others = sorted((h for h in latest if h not in disagreeing_set), key=lambda h: -latest[h].human_id)
+    others = sorted(
+        (h for h in latest if h not in disagreeing_set and h not in edge), key=lambda h: -latest[h].human_id
+    )
     ordered = [h for h in disagreeing if h in latest] + others
     limit = get_config().drift.max_judged_examples
-    return [(h, latest[h].human, latest[h].ai_probability) for h in ordered[:limit]]
+    return [(h, latest[h].human, latest[h].ai_probability, h in edge) for h in ordered[:limit]]
+
+
+def _corrections_first(db: Session, code_id: int, disagreeing: list[int]) -> tuple[list[int], set[int]]:
+    """The disagreements with the bulk run's corrections first (dismissing the flag doesn't
+    demote them), and the corrections among them."""
+    corrected = set(bulk_state.corrections(db, code_id, ignore_dismissed=True)) & set(disagreeing)
+    return [h for h in disagreeing if h in corrected] + [h for h in disagreeing if h not in corrected], corrected
 
 
 def build_prompt(
@@ -185,12 +200,13 @@ def build_prompt(
     )
     if disagreeing is None:
         disagreeing = judgments.disagreements(db, code.id)
-    examples = _judged_examples(db, code, disagreeing)
+    ordered, corrected = _corrections_first(db, code.id, disagreeing)
+    examples = _judged_examples(db, code, ordered)
     labels = _topic_labels(code)
     threshold_allowed = len(disagreeing) >= get_config().drift.min_disagreements_for_threshold
 
     def load_texts(s: Session) -> dict[int, str]:
-        ids = [h for h, _, _ in examples]
+        ids = [h for h, _, _, _ in examples]
         return dict(s.execute(select(Highlight.id, Highlight.text).where(Highlight.id.in_(ids))).all()) if ids else {}
 
     if db_c is not None:
@@ -240,6 +256,10 @@ def build_prompt(
         "list's rules unchanged, and a rules list you return replaces the current one. reason is null",
         "unless change_type is no_change.",
         "",
+        "Corrections are verdicts the researcher gave after the tagger had tagged every highlight; weigh",
+        f"them most. {EDGE_TAG} marks a highlight the researcher says belongs to the topic only just;",
+        "an include rule covering its kind may fit.",
+        "",
         "## Topic",
         f"Name: {code.name}",
         f"Definition: {code.definition}",
@@ -258,11 +278,19 @@ def build_prompt(
         f"## Judged highlights ({len(disagreeing)} disagreements listed first)",
     ]
     disagreeing_set = set(disagreeing)
-    for i, (hid, human, p) in enumerate(examples, 1):
+    for i, (hid, human, p, edge) in enumerate(examples, 1):
+        if corrected and i == 1:
+            lines.append(CORRECTIONS_HEADING)
+        elif corrected and examples[i - 2][0] in corrected and hid not in corrected:
+            lines.append("Other judged highlights:")
         verdict = "applies" if human == "applied" else "does not apply"
         prob = "none" if p is None else f"{p:.2f}"
         tag = " [DISAGREEMENT]" if hid in disagreeing_set else ""
-        lines += [f"{i}.{tag} Researcher: {verdict}. Tagger probability: {prob}.", f"   Text: {texts.get(hid, '')}"]
+        flag = f" {EDGE_TAG}" if edge else ""
+        lines += [
+            f"{i}.{tag} Researcher: {verdict}. Tagger probability: {prob}.{flag}",
+            f"   Text: {texts.get(hid, '')}",
+        ]
     return "\n".join(lines)
 
 
@@ -616,7 +644,8 @@ def score_proposal(db_c: Session, db_t: Session, proposal_id: int, client: JevCl
 def outliers(db_c: Session, db_t: Session, proposal_id: int) -> dict:
     """The proposal's last Jev test per judged highlight, sorted into still wrong (disagreed
     before and after), newly wrong (agreed before, disagrees after), and counts of fixed and
-    agreeing highlights. "Before" uses the threshold in `base`, "after" the proposed one."""
+    agreeing highlights. "Before" uses the threshold in `base`, "after" the proposed one. Each
+    listed highlight carries `other_codes`, as a review row does (`judgments.other_codes_builder`)."""
     proposal = get_proposal(db_t, proposal_id)
     before_t = float(proposal.base.get("threshold", 0.5))
     after_t = float((proposal.proposed or {}).get("threshold", before_t))
@@ -627,6 +656,7 @@ def outliers(db_c: Session, db_t: Session, proposal_id: int) -> dict:
     texts = dict(
         db_c.execute(select(Highlight.id, Highlight.text).where(Highlight.id.in_(list(latest)))).all()
     ) if latest else {}
+    other_codes = judgments.other_codes_builder(db_t, proposal.code_id, list(latest))
     result: dict = {"still_wrong": [], "newly_wrong": [], "fixed": 0, "agreeing": 0, "unscored": 0}
     for hid in sorted(latest):
         row = latest[hid]
@@ -642,10 +672,22 @@ def outliers(db_c: Session, db_t: Session, proposal_id: int) -> dict:
         result["still_wrong" if not agreed_before else "newly_wrong"].append(
             {
                 "highlight_id": hid, "text": texts.get(hid, ""), "human": row.human,
-                "current_p": row.current_p, "proposed_p": row.proposed_p,
+                "current_p": row.current_p, "proposed_p": row.proposed_p, "other_codes": other_codes(hid),
             }
         )
     return result
+
+
+def disagreement_rows(db_c: Session, db_t: Session, proposal_id: int) -> dict:
+    """The proposal's disagreements as review rows, in the proposal's stored order, with each
+    highlight's current verdict and edge-case mark; facilitator turns are left out."""
+    proposal = get_proposal(db_t, proposal_id)
+    code = db_t.get(Code, proposal.code_id)
+    facilitator_at = marks.facilitator_marked_at(db_t)
+    ids = [h for h in dict.fromkeys(proposal.disagreements or []) if h not in facilitator_at]
+    this_code = judgments.latest_by_pair(db_t, [code.id], ids) if ids else {}
+    row = judgments.row_builder(db_t, db_c, code, this_code, ids, {}, facilitator_at)
+    return {"rows": [row(h) for h in ids]}
 
 
 def start_score(proposal_id: int) -> None:
@@ -854,6 +896,26 @@ def _write_test_calls(db: Session, proposal: DriftProposal, code: Code, column: 
     return written
 
 
+def test_mismatch(db: Session, proposal: DriftProposal) -> str | None:
+    """Why an accepted proposal's Jev test did not ask the question the code now reads, or None
+    when it did: the test finished, the proposal was accepted unedited with every proposed
+    part, and the code still reads as tested: the values it applied, and the proposal's `base`
+    for the fields it didn't touch."""
+    applied = dict(proposal.applied or {})
+    if proposal.score_status != "done":
+        return f"Proposal {proposal.id} has no finished Jev test."
+    if applied.get("edited"):
+        return f"Proposal {proposal.id} was edited when accepted, so the test doesn't match the code."
+    if not all(f in applied for f in dict(proposal.proposed or {})):
+        return f"Proposal {proposal.id} was only partly accepted, so the test doesn't match the code."
+    code = db.get(Code, proposal.code_id)
+    current = _base(db, code)
+    tested = {**dict(proposal.base or {}), **applied}
+    if any(current[f] != tested[f] for f in CODE_FIELDS + RULE_FIELDS if f in tested):
+        return f"Code {code.id} has changed since proposal {proposal.id} was accepted."
+    return None
+
+
 def backfill_test_calls(db: Session, proposal_id: int, dry_run: bool = False) -> int:
     """For a proposal accepted before accepts wrote test calls: writes its Jev test's answers as
     the code's latest AI calls, as accept() now does. Refused (DecisionConflict) unless the
@@ -867,17 +929,10 @@ def backfill_test_calls(db: Session, proposal_id: int, dry_run: bool = False) ->
             raise DecisionConflict(f"Proposal {proposal_id} is {proposal.status}, not accepted.")
         if "test_calls_written" in applied:
             raise DecisionConflict(f"Proposal {proposal_id} already had its test calls handled when accepted.")
-        if proposal.score_status != "done":
-            raise DecisionConflict(f"Proposal {proposal_id} has no finished Jev test.")
-        if applied.get("edited"):
-            raise DecisionConflict(f"Proposal {proposal_id} was edited when accepted, so the test doesn't match the code.")
-        proposed = dict(proposal.proposed or {})
-        if not all(f in applied for f in proposed):
-            raise DecisionConflict(f"Proposal {proposal_id} was only partly accepted, so the test doesn't match the code.")
+        mismatch = test_mismatch(db, proposal)
+        if mismatch is not None:
+            raise DecisionConflict(mismatch)
         code = db.get(Code, proposal.code_id)
-        current = _base(db, code)
-        if any(current[f] != applied[f] for f in CODE_FIELDS + RULE_FIELDS if f in applied):
-            raise DecisionConflict(f"Code {code.id} has changed since proposal {proposal_id} was accepted.")
         written = _write_test_calls(db, proposal, code, "proposed_p")
         if dry_run:
             db.rollback()

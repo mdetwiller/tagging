@@ -314,3 +314,42 @@ def test_rollback_while_score_of_code_running_is_409(db, setup):
     newer.score_status = "done"
     db.commit()
     assert client.post(f"/proposals/{setup['proposal']}/rollback").status_code == 200
+
+
+def test_disagreement_rows(db, setup):
+    from app.config import get_config
+    from app.models import Coding
+    from app.models_cortico import Highlight
+    from app.services import judgments
+
+    with CorticoSession() as s:
+        hl = list(s.execute(select(Highlight.id, Highlight.conversation_id, Highlight.text).order_by(Highlight.id).limit(3)))
+    code_id = setup["code"]
+    for hid, conv, _ in hl:
+        db.add(Coding(
+            code_id=code_id, highlight_id=hid, conversation_id=conv, is_ai_generated=True,
+            ai_probability=0.9, status="suggested", created_by=get_config().user_id,
+        ))
+    db.commit()
+    judgments.judge(db, code_id, [hl[0][0], hl[2][0]], False)
+    judgments.judge(db, code_id, [hl[1][0]], True, edge_case=True)
+    proposal = db.get(DriftProposal, setup["proposal"])
+    # Stored order, not id order; hl[2] is then marked a facilitator turn and left out.
+    proposal.disagreements = [hl[1][0], hl[0][0], hl[2][0]]
+    db.commit()
+    judgments.set_facilitator(db, [hl[2][0]], True)
+    try:
+        res = client.get(f"/proposals/{setup['proposal']}/disagreements")
+    finally:
+        judgments.set_facilitator(db, [hl[2][0]], False)
+    assert res.status_code == 200, res.text
+    rows = res.json()["rows"]
+    assert [r["highlight_id"] for r in rows] == [hl[1][0], hl[0][0]]
+    assert [r["text"] for r in rows] == [hl[1][2], hl[0][2]]
+    assert [r["human"] for r in rows] == ["applied", "not_applied"]
+    assert [r["edge_case"] for r in rows] == [True, False]
+    assert [r["ai_probability"] for r in rows] == [0.9, 0.9]
+
+
+def test_disagreement_rows_unknown_proposal_404():
+    assert client.get("/proposals/999999/disagreements").status_code == 404

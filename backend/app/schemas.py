@@ -36,19 +36,23 @@ class RunRequest(BaseModel):
     """Leave `code_id` out for a sample run (random highlights judged against every active
     code); give it for a find-more run for that code. With `rescore_sample`, the code's current
     sample highlights are judged again for that code only. With `bulk`, every highlight that is
-    not a facilitator turn and has no verdict for the code is judged for that code only."""
+    not a facilitator turn and has no verdict for the code is judged for that code only. With
+    `sample` (and a `code_id`), a fresh random sample is judged for that code only."""
 
     code_id: int | None = None
     rescore_sample: bool = False
     bulk: bool = False
+    sample: bool = False
 
 
 class JudgmentRequest(BaseModel):
-    """Accept, reject, Apply Code and Remove Code all post here; `applied` is the decision."""
+    """Accept, reject, Apply Code and Remove Code all post here; `applied` is the decision.
+    `edge_case` (only with `applied`) marks the yes as an edge case for the code."""
 
     code_id: int
     highlight_ids: list[int] = Field(min_length=1)
     applied: bool
+    edge_case: bool = False
 
 
 class StarRequest(BaseModel):

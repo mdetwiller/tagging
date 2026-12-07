@@ -190,7 +190,7 @@ class HighlightMark(Base):
     __tablename__ = "highlight_mark"
 
     id = Column(Integer, primary_key=True)
-    kind = Column(String, nullable=False)  # facilitator | star
+    kind = Column(String, nullable=False)  # facilitator | star | edge_case
     highlight_id = Column(Integer, nullable=False, index=True)
     code_id = Column(Integer, ForeignKey("code.id"), index=True)
     active = Column(Boolean, nullable=False)

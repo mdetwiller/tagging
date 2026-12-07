@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass
 from typing import Callable, Iterable, Literal
 
@@ -8,9 +9,9 @@ from sqlalchemy.orm import Session
 
 from ..config import get_config
 from ..db import CorticoSession
-from ..models import Code, Coding, HighlightStatus, RunHighlight, SearchRun
+from ..models import Code, Coding, DriftProposal, HighlightStatus, ProposalScore, RunHighlight, SearchRun
 from ..models_cortico import Conversation, Highlight
-from . import embeddings, marks, search_run
+from . import embeddings, marks, rules, search_run
 from .codebook_edit import CodeNotFound
 
 Status = Literal["not_started", "in_progress", "completed"]
@@ -74,16 +75,24 @@ def _with_cortico(db_c: Session | None, fn):
 
 
 def judge(
-    db: Session, code_id: int, highlight_ids: list[int], applied: bool, db_c: Session | None = None
+    db: Session,
+    code_id: int,
+    highlight_ids: list[int],
+    applied: bool,
+    db_c: Session | None = None,
+    edge_case: bool = False,
 ) -> int:
-    """Appends one human row per highlight; every id is checked before anything is written."""
+    """Appends one human row per highlight; every id is checked before anything is written.
+    An edge case is a yes plus an edge_case mark for the code; any other verdict clears the mark.
+    Edge case and star exclude each other, and a no clears both."""
     if db.get(Code, code_id) is None:
         raise CodeNotFound(code_id)
     conversations = _with_cortico(db_c, lambda s: _conversations(s, highlight_ids))
     _add_human(db, code_id, highlight_ids, conversations, applied)
-    if not applied:
-        # A star means "fits", so rejecting a starred highlight unstars it.
+    if not applied or edge_case:
+        # A star means "fits well", so a no or an edge case unstars it.
         marks.write(db, marks.STAR, highlight_ids, False, code_id=code_id)
+    marks.write(db, marks.EDGE_CASE, highlight_ids, applied and edge_case, code_id=code_id)
     db.commit()
     return len(highlight_ids)
 
@@ -103,7 +112,8 @@ def _add_human(db: Session, code_id: int, highlight_ids: list[int], conversation
 
 def star(db: Session, code_id: int, highlight_id: int, starred: bool, db_c: Session | None = None) -> dict:
     """Stars or unstars a highlight for a code. Starring also accepts it (a new applied row,
-    unless its latest human row for the code is already applied); unstarring keeps the accept.
+    unless its latest human row for the code is already applied) and clears its edge-case mark;
+    unstarring keeps the accept.
     A code holds at most jev.max_starred_examples stars, not counting facilitator turns."""
     if db.get(Code, code_id) is None:
         raise CodeNotFound(code_id)
@@ -119,6 +129,7 @@ def star(db: Session, code_id: int, highlight_id: int, starred: bool, db_c: Sess
         latest = latest_by_pair(db, [code_id], [highlight_id]).get((code_id, highlight_id))
         if latest is None or latest.human != "applied":
             _add_human(db, code_id, [highlight_id], conversations, True)
+        marks.write(db, marks.EDGE_CASE, [highlight_id], False, code_id=code_id)
     marks.write(db, marks.STAR, [highlight_id], starred, code_id=code_id)
     db.commit()
     return {"highlight_id": highlight_id, "code_id": code_id, "starred": starred}
@@ -215,6 +226,115 @@ def agreement(db: Session, code_id: int) -> dict:
     return agreement_stats((human, ai) for _, human, ai in _human_ai_pairs(db, code_id))
 
 
+QUESTION_FIELDS = ("name", "definition", "include", "exclude")
+
+
+def _asks_tested_question(db: Session, proposal: DriftProposal, code: Code) -> bool:
+    """Whether the proposal's finished Jev test asked, as its proposed ("new") question, the
+    question the code reads now: each of name, definition, include and exclude equals the
+    proposed value, else the proposal's base. The threshold is not part of the question; a call
+    is compared with the current threshold when read."""
+    if proposal.score_status != "done":
+        return False
+    base, proposed = dict(proposal.base or {}), dict(proposal.proposed or {})
+    include, exclude = rules.current_rules(db, code.id)
+    current = {"name": code.name, "definition": code.definition, "include": include, "exclude": exclude}
+    return all(current[f] == proposed.get(f, base.get(f)) for f in QUESTION_FIELDS)
+
+
+def agreement_current_many(db: Session, codes: Iterable[Code]) -> dict[int, dict]:
+    """code_id -> {n, percent_match, kappa, skipped}: agreement on the current version. Each
+    non-facilitator highlight's latest human verdict for the code is paired with Jev's call
+    under the current version: the newest AI row written at or after the code's last change
+    (`bulk_unlock.last_change_at`; any AI row when there is none), else, when the newest
+    accepted proposal's finished test asked the question the code now reads
+    (`_asks_tested_question`) and the accept wrote no test calls, that test's answer to the
+    proposed question. Verdicts with
+    neither are counted in `skipped`. Jev yes is a probability at or above the code's current
+    threshold."""
+    from .bulk_unlock import last_change_at
+
+    codes = list(codes)
+    ids = [c.id for c in codes]
+    if not ids:
+        return {}
+    facilitator = marks.facilitator_ids(db)
+    verdicts: dict[tuple[int, int], tuple[int, bool]] = {}
+    for row_id, code_id, hid, status in db.execute(
+        select(Coding.id, Coding.code_id, Coding.highlight_id, Coding.status).where(
+            Coding.code_id.in_(ids), Coding.is_ai_generated.is_(False)
+        )
+    ):
+        if hid in facilitator:
+            continue
+        if (code_id, hid) not in verdicts or row_id > verdicts[(code_id, hid)][0]:
+            verdicts[(code_id, hid)] = (row_id, status == "applied")
+
+    changed = {cid: last_change_at(db, cid) for cid in ids}
+    calls: dict[tuple[int, int], tuple[int, float]] = {}
+    hids = {hid for _, hid in verdicts}
+    if hids:
+        for row_id, code_id, hid, p, created_at in db.execute(
+            select(Coding.id, Coding.code_id, Coding.highlight_id, Coding.ai_probability, Coding.created_at).where(
+                Coding.code_id.in_(ids), Coding.is_ai_generated.is_(True), Coding.highlight_id.in_(hids)
+            )
+        ):
+            if p is None or (code_id, hid) not in verdicts:
+                continue
+            since = changed[code_id]
+            if since is not None and created_at < since:
+                continue
+            if (code_id, hid) not in calls or row_id > calls[(code_id, hid)][0]:
+                calls[(code_id, hid)] = (row_id, p)
+
+    codes_by_id = {c.id: c for c in codes}
+    newest_accepted: dict[int, DriftProposal] = {}
+    for proposal in db.scalars(
+        select(DriftProposal).where(DriftProposal.code_id.in_(ids), DriftProposal.status == "accepted")
+    ):
+        if proposal.code_id not in newest_accepted or proposal.id > newest_accepted[proposal.code_id].id:
+            newest_accepted[proposal.code_id] = proposal
+    tested: dict[int, dict[int, float]] = {}
+    for code_id, proposal in newest_accepted.items():
+        if (proposal.applied or {}).get("test_calls_written") or not _asks_tested_question(db, proposal, codes_by_id[code_id]):
+            continue
+        answers: dict[int, float] = {}
+        for hid, p in db.execute(
+            select(ProposalScore.highlight_id, ProposalScore.proposed_p)
+            .where(ProposalScore.proposal_id == proposal.id)
+            .order_by(ProposalScore.id)
+        ):
+            if p is not None:
+                answers[hid] = p
+            else:
+                answers.pop(hid, None)
+        tested[code_id] = answers
+
+    pairs: dict[int, list[tuple[bool, bool]]] = {cid: [] for cid in ids}
+    skipped = dict.fromkeys(ids, 0)
+    thresholds = {c.id: c.threshold for c in codes}
+    for (code_id, hid), (_, human) in verdicts.items():
+        call = calls.get((code_id, hid))
+        p = call[1] if call is not None else tested.get(code_id, {}).get(hid)
+        if p is None:
+            skipped[code_id] += 1
+        else:
+            pairs[code_id].append((human, p >= thresholds[code_id]))
+    out = {}
+    for cid in ids:
+        stats = agreement_stats(pairs[cid])
+        out[cid] = {"n": stats["n"], "percent_match": stats["percent_match"], "kappa": stats["kappa"], "skipped": skipped[cid]}
+    return out
+
+
+def agreement_current(db: Session, code_id: int) -> dict:
+    """{n, percent_match, kappa, skipped} for one code; see agreement_current_many."""
+    code = db.get(Code, code_id)
+    if code is None:
+        raise CodeNotFound(code_id)
+    return agreement_current_many(db, [code])[code_id]
+
+
 def disagreements(db: Session, code_id: int) -> list[int]:
     """Highlight ids, ascending, whose latest human call and latest AI call differ."""
     return [hid for hid, human, ai in _human_ai_pairs(db, code_id) if human != ai]
@@ -262,6 +382,25 @@ def _with_human_or_non_bulk_ai(db: Session, code_id: int) -> set[int]:
     return set(db.scalars(query.distinct()))
 
 
+def other_codes_builder(db: Session, code_id: int, listed: list[int]) -> Callable[[int], list[dict]]:
+    """Loads, in one batched query, every other active code's final for `listed`, and returns the
+    function that gives one highlight's `other_codes` list (`final` null without a row)."""
+    others = [c for c in embeddings.current_active_codes(db) if c.id != code_id]
+    other_latest = latest_by_pair(db, [c.id for c in others], listed) if others and listed else {}
+
+    def build(hid: int) -> list[dict]:
+        return [
+            {
+                "code_id": c.id,
+                "name": c.name,
+                "final": other_latest[(c.id, hid)].final(c.threshold) if (c.id, hid) in other_latest else None,
+            }
+            for c in others
+        ]
+
+    return build
+
+
 def row_builder(
     db: Session,
     db_c: Session,
@@ -275,8 +414,8 @@ def row_builder(
     function that builds one row. `this_code` is latest_by_pair for the code."""
     code_id = code.id
     starred = set(marks.starred_ids(db, code_id))
-    others = [c for c in embeddings.current_active_codes(db) if c.id != code_id]
-    other_latest = latest_by_pair(db, [c.id for c in others], listed) if others and listed else {}
+    edge_cases = set(marks.edge_case_ids(db, code_id))
+    other_codes = other_codes_builder(db, code_id, listed)
     texts = {
         hid: (text, conversation_id)
         for hid, text, conversation_id in db_c.execute(
@@ -308,15 +447,9 @@ def row_builder(
             "status": statuses.get(hid, "not_started"),
             "source": source.get(hid),
             "starred": hid in starred,
+            "edge_case": hid in edge_cases,
             "facilitator": hid in facilitator_at,
-            "other_codes": [
-                {
-                    "code_id": c.id,
-                    "name": c.name,
-                    "final": other_latest[(c.id, hid)].final(c.threshold) if (c.id, hid) in other_latest else None,
-                }
-                for c in others
-            ],
+            "other_codes": other_codes(hid),
         }
 
     return row
@@ -374,7 +507,10 @@ def review(db: Session, db_c: Session, code_id: int) -> dict:
 
     # Newest mark first.
     facilitator_ids = sorted(facilitator_at, key=lambda h: facilitator_at[h], reverse=True)
-    listed = list(dict.fromkeys(found_ids + below_ids + random_ids + facilitator_ids))
+    find_more_ids = list(dict.fromkeys(hid for _, hid, _ in search_rows))
+    deck_ids = _deck(code, this_code, sample_ids, find_more_ids, facilitator_at, sample_run_id)
+    deck_below_ids = _deck_below(code, this_code, find_more_ids, set(deck_ids), facilitator_at)
+    listed = list(dict.fromkeys(found_ids + below_ids + random_ids + facilitator_ids + deck_ids + deck_below_ids))
     row = row_builder(db, db_c, code, this_code, listed, source, facilitator_at)
 
     return {
@@ -386,4 +522,47 @@ def review(db: Session, db_c: Session, code_id: int) -> dict:
         "below_threshold": [row(h) for h in below_ids],
         "random": [row(h) for h in random_ids],
         "facilitator": [row(h) for h in facilitator_ids],
+        "deck": [row(h) for h in deck_ids],
+        "deck_below": [row(h) for h in deck_below_ids],
     }
+
+
+def _deck(
+    code: Code,
+    this_code: dict[tuple[int, int], Latest],
+    sample_ids: list[int],
+    find_more_ids: list[int],
+    facilitator_at: dict[int, object],
+    sample_run_id: int | None,
+) -> list[int]:
+    """The review deck: the current sample plus find-more highlights Jev scored at or above the
+    threshold, facilitator turns left out. One shuffle of the sorted ids, seeded by the sample
+    run id, then split into unjudged and judged keeping that order, so a verdict moves only the
+    judged card and the order never reveals how a highlight got into the deck."""
+    def ai_yes(h: int) -> bool:
+        p = this_code.get((code.id, h), Latest()).ai_probability
+        return p is not None and p >= code.threshold
+
+    ids = set(sample_ids) | {h for h in find_more_ids if ai_yes(h)}
+    ids -= facilitator_at.keys()
+    judged = {h for h in ids if this_code.get((code.id, h), Latest()).human is not None}
+    order = sorted(ids)
+    random.Random(sample_run_id if sample_run_id is not None else 0).shuffle(order)
+    return [h for h in order if h not in judged] + [h for h in order if h in judged]
+
+
+def _deck_below(
+    code: Code,
+    this_code: dict[tuple[int, int], Latest],
+    find_more_ids: list[int],
+    deck: set[int],
+    facilitator_at: dict[int, object],
+) -> list[int]:
+    """Find-more highlights (scoped and random picks) Jev scored below the threshold or never
+    answered, whatever their verdict, so a judged one stays reachable; facilitator turns and deck
+    highlights left out. Highest score first, unanswered last, then by id."""
+    def key(h: int) -> tuple[bool, float, int]:
+        p = this_code.get((code.id, h), Latest()).ai_probability
+        return (p is None, -(p or 0.0), h)
+
+    return sorted((h for h in find_more_ids if h not in deck and h not in facilitator_at), key=key)

@@ -9,7 +9,7 @@ from app.db import CorticoSession, TaggingSession
 from app.main import app
 from app.models import Code, Codebook, Coding, HighlightStatus, RunHighlight, SearchRun
 from app.models_cortico import Conversation, Highlight
-from app.services import judgments
+from app.services import judgments, marks
 
 
 @pytest.fixture(scope="module")
@@ -291,7 +291,7 @@ def test_review_combines_sample_and_find_more_runs(client, db, codes, highlights
     assert first == {
         "highlight_id": h[0], "conversation_id": row.conversation_id, "project_id": project_id,
         "text": text, "ai_probability": 0.9, "human": None, "final": True,
-        "status": first["status"], "source": "sample", "starred": False, "facilitator": False,
+        "status": first["status"], "source": "sample", "starred": False, "edge_case": False, "facilitator": False,
         "other_codes": [{"code_id": b, "name": "B", "final": False}, {"code_id": codes["C"], "name": "C", "final": None}],
     }
     assert first["status"] in ("not_started", "in_progress", "completed")
@@ -397,3 +397,143 @@ def test_disagreements_lists_mismatches_only(db, codes, highlights):
     judgments.judge(db, a, [highlights[5][0]], True)
     expected = sorted([highlights[1][0], highlights[2][0]])
     assert judgments.disagreements(db, a) == expected
+
+
+def test_edge_case_stored_as_yes_with_flag(db, codes, highlights):
+    a, h = codes["A"], highlights[0][0]
+    judgments.judge(db, a, [h], True, edge_case=True)
+    assert judgments.latest_by_pair(db, [a], [h])[(a, h)].human == "applied"
+    assert marks.edge_case_ids(db, a) == [h]
+    # The flag is per code.
+    assert marks.edge_case_ids(db, codes["B"]) == []
+
+
+def test_no_clears_edge_case(db, codes, highlights):
+    a, h = codes["A"], highlights[0][0]
+    judgments.judge(db, a, [h], True, edge_case=True)
+    judgments.judge(db, a, [h], False)
+    assert marks.edge_case_ids(db, a) == []
+
+
+def test_plain_yes_clears_edge_case(db, codes, highlights):
+    a, h = codes["A"], highlights[0][0]
+    judgments.judge(db, a, [h], True, edge_case=True)
+    judgments.judge(db, a, [h], True)
+    assert marks.edge_case_ids(db, a) == []
+
+
+def test_edge_case_and_star_exclusive(db, codes, highlights):
+    a, h = codes["A"], highlights[0][0]
+    judgments.star(db, a, h, True)
+    judgments.judge(db, a, [h], True, edge_case=True)
+    assert marks.starred_ids(db, a) == []
+    assert marks.edge_case_ids(db, a) == [h]
+    judgments.star(db, a, h, True)
+    assert marks.edge_case_ids(db, a) == []
+    assert marks.starred_ids(db, a) == [h]
+
+
+def test_edge_case_counts_as_yes_for_agreement(db, codes, highlights):
+    a = codes["A"]
+    _ai(db, a, highlights[0], 0.9)
+    judgments.judge(db, a, [highlights[0][0]], True, edge_case=True)
+    assert judgments.agreement(db, a)["both_yes"] == 1
+
+
+def test_review_rows_carry_edge_case(client, db, codes, highlights):
+    a, h = codes["A"], highlights[0][0]
+    res = client.post("/judgments", json={"code_id": a, "highlight_ids": [h], "applied": True, "edge_case": True})
+    assert res.status_code == 200
+    body = client.get(f"/codes/{a}/review").json()
+    row = next(r for r in body["found"] if r["highlight_id"] == h)
+    assert row["edge_case"] is True
+
+
+def _deck_setup(db, codes, highlights) -> dict:
+    """Code A with a sample (h0 yes, h1 no) and a find-more run (h3 yes, h4 random no, h5 no,
+    h6 yes, h7 facilitator yes), plus a judged-yes h15 from no run."""
+    a = codes["A"]
+    hl, h = highlights, [x[0] for x in highlights]
+    sample = _sample_run(db, [(hl[0], {a: 0.9}), (hl[1], {a: 0.2})])
+    run = _run_rows(db, a, [(h[3], "similarity"), (h[4], "random"), (h[5], "similarity"), (h[6], "similarity"), (h[7], "similarity")])
+    for i, p in ((3, 0.8), (4, 0.1), (5, 0.3), (6, 0.95), (7, 0.9)):
+        _ai(db, a, hl[i], p, run)
+    judgments.set_facilitator(db, [h[7]], True)
+    judgments.judge(db, a, [h[15]], True)
+    return {"code": a, "sample": sample, "h": h}
+
+
+def test_deck_merges_sample_and_find_more_yes(client, db, codes, highlights):
+    s = _deck_setup(db, codes, highlights)
+    h = s["h"]
+    try:
+        body = client.get(f"/codes/{s['code']}/review").json()
+    finally:
+        judgments.set_facilitator(db, [h[7]], False)
+    assert sorted(_ids(body["deck"])) == sorted([h[0], h[1], h[3], h[6]])
+    # Existing sections are unchanged.
+    assert _ids(body["below_threshold"]) == [h[5]]
+    assert set(body["deck"][0]) == set(body["found"][0])
+
+
+def test_deck_unjudged_first(client, db, codes, highlights):
+    s = _deck_setup(db, codes, highlights)
+    h = s["h"]
+    judgments.judge(db, s["code"], [h[0], h[6]], False)
+    try:
+        deck = client.get(f"/codes/{s['code']}/review").json()["deck"]
+    finally:
+        judgments.set_facilitator(db, [h[7]], False)
+    assert sorted(_ids(deck[:2])) == sorted([h[1], h[3]])
+    assert sorted(_ids(deck[2:])) == sorted([h[0], h[6]])
+    assert all(r["human"] is None for r in deck[:2]) and all(r["human"] == "not_applied" for r in deck[2:])
+
+
+def test_deck_order_stable(client, db, codes, highlights):
+    s = _deck_setup(db, codes, highlights)
+    try:
+        first = _ids(client.get(f"/codes/{s['code']}/review").json()["deck"])
+        second = _ids(client.get(f"/codes/{s['code']}/review").json()["deck"])
+    finally:
+        judgments.set_facilitator(db, [s["h"][7]], False)
+    assert first == second and len(first) == 4
+
+
+def test_deck_without_runs_is_empty(client, codes):
+    assert client.get(f"/codes/{codes['A']}/review").json()["deck"] == []
+
+
+def test_deck_below_keeps_judged_and_random_picks(client, db, codes, highlights):
+    s = _deck_setup(db, codes, highlights)
+    h, a = s["h"], s["code"]
+    # h5 (p 0.3) judged Yes moves to found, but stays in deck_below.
+    judgments.judge(db, a, [h[5]], True)
+    try:
+        body = client.get(f"/codes/{a}/review").json()
+    finally:
+        judgments.set_facilitator(db, [h[7]], False)
+    # Highest p first: h5 0.3, then the random pick h4 0.1.
+    assert _ids(body["deck_below"]) == [h[5], h[4]]
+    assert body["deck_below"][0]["human"] == "applied"
+    assert not set(_ids(body["deck"])) & set(_ids(body["deck_below"]))
+
+
+def test_deck_below_unanswered_last(client, db, codes, highlights):
+    a, hl, h = codes["A"], highlights, [x[0] for x in highlights]
+    run = _run_rows(db, a, [(h[8], "similarity"), (h[9], "similarity"), (h[10], "random")])
+    _ai(db, a, hl[9], 0.2, run)
+    _ai(db, a, hl[10], 0.4, run)
+    body = client.get(f"/codes/{a}/review").json()
+    assert _ids(body["deck_below"]) == [h[10], h[9], h[8]]
+    assert body["deck"] == []
+
+
+def test_deck_unjudged_keep_order_after_verdict(client, db, codes, highlights):
+    a, hl = codes["A"], highlights
+    _sample_run(db, [(hl[i], {a: 0.2 + i / 100}) for i in range(12)])
+    before = _ids(client.get(f"/codes/{a}/review").json()["deck"])
+    judged = before[3]
+    judgments.judge(db, a, [judged], True)
+    after = _ids(client.get(f"/codes/{a}/review").json()["deck"])
+    assert after[:-1] == [x for x in before if x != judged]
+    assert after[-1] == judged

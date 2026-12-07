@@ -1,16 +1,11 @@
-import { useState } from "react";
-import { errorDetail } from "../lib/api";
 import type { RunStatus } from "../lib/types";
 
 interface Props {
   run: RunStatus | null;
-  /** From GET /runs/overview; null until it loads. */
-  sampleSize: number | null;
   /** A polling error from the run tracker. */
   pollError: string | null;
-  /** Code id -> name, for naming a bulk run's code. */
+  /** Code id -> name, for naming a bulk run's or one-code sample's code. */
   codeNames: Record<number, string>;
-  onStartSample: () => Promise<void>;
 }
 
 function describe(run: RunStatus, codeNames: Record<number, string>): string {
@@ -20,28 +15,17 @@ function describe(run: RunStatus, codeNames: Record<number, string>): string {
     return `Bulk tagging ${(id !== undefined && codeNames[id]) || `code ${id}`}`;
   }
   if (kind === "sample" && run.summary?.rescore_of != null) return `sample rerun, code ${run.summary.code_id}`;
+  if (kind === "sample" && run.summary?.code_id != null) {
+    const id = run.summary.code_id;
+    return `sample · ${codeNames[id] ?? `code ${id}`}`;
+  }
   if (kind === "sample") return "sample";
   if (kind === "find_more" || run.scope_code_id !== null) return `find more, code ${run.scope_code_id}`;
   return "all codes";
 }
 
-export default function RunControls({ run, sampleSize, pollError, codeNames, onStartSample }: Props) {
-  const [error, setError] = useState<string | null>(null);
-  const [starting, setStarting] = useState(false);
-  const running = run?.status === "running";
-
-  async function start() {
-    setStarting(true);
-    setError(null);
-    try {
-      await onStartSample();
-    } catch (err) {
-      setError(errorDetail(err));
-    } finally {
-      setStarting(false);
-    }
-  }
-
+/** The run status line. Samples start from Getting started or a code's header, not here. */
+export default function RunControls({ run, pollError, codeNames }: Props) {
   const codes = run?.summary?.codes ?? {};
   const codeCount = Object.keys(codes).length;
   const positives = Object.values(codes).reduce((sum, c) => sum + c.positives, 0);
@@ -50,13 +34,8 @@ export default function RunControls({ run, sampleSize, pollError, codeNames, onS
   return (
     <section className="panel runs">
       <h2>Search runs</h2>
-      <div className="buttons">
-        <button onClick={start} disabled={starting || running || sampleSize === null}>
-          Run sample{sampleSize !== null && ` (${sampleSize} highlights)`}
-        </button>
-      </div>
-      <p className="muted">Judges random highlights against every active code. Use “Find more” in a code’s view to search for one code.</p>
-      {(error || pollError) && <p className="error">{error ?? pollError}</p>}
+      {pollError && <p className="error">{pollError}</p>}
+      {!run && !pollError && <p className="muted">No runs yet.</p>}
       {run && (
         <div className="run-status">
           <p>

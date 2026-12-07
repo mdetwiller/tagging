@@ -1,38 +1,39 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorDetail } from "../lib/api";
-import type { BulkState, Codebook, CodeOut, Proposal, ReviewData, Row, RowSource, RunStatus, SpotCheck } from "../lib/types";
-import BulkBar from "./BulkBar";
-import BulkTaggingPanel from "./BulkTaggingPanel";
-import BulkTaggingView, { type RenderRows } from "./BulkTaggingView";
-import { patchJudged } from "../lib/rows";
+import { mapSpotRows, replaceRow } from "../lib/rows";
+import { addToSession, clearSession, sessionIds } from "../lib/session";
+import { stageOf } from "../lib/stage";
+import { isVerdict, type VerdictAction } from "../lib/verdict";
+import type { BulkOverviewEntry, BulkState, Codebook, CodeOut, Proposal, ReviewData, Row, RunStatus, SpotCheck } from "../lib/types";
+import CodeHeader from "./CodeHeader";
 import FamilyNote from "./FamilyNote";
 import ProposalPanel, { type DriftState } from "./ProposalPanel";
-
-/** Leaving a code's view with at least this many new judgments ends the review session. */
-export const SESSION_END_MIN_JUDGMENTS = 5;
+import ReviewDeck from "./ReviewDeck";
+import TaggedView, { TaggedCorrections } from "./TaggedView";
 
 interface Props {
   codeId: number;
   /** The current codebook; a new object (after an edit) triggers a refetch. */
   codebook: Codebook;
   activeCodes: CodeOut[];
-  /** Bumped when a run finishes, so the review data is refetched. */
+  /** Changes when a run finishes, so the review, bulk state and spot-check are refetched. */
   refreshKey: number;
   /** The newest run, polled by App while it runs. */
   run: RunStatus | null;
-  /** Starts a find-more run for the code; throws the api error (e.g. a 409). */
-  onFindMore: (codeId: number) => Promise<void>;
-  /** Judges the code's current sample highlights again, for this code only. */
-  onRescoreSample: (codeId: number) => Promise<void>;
+  /** Find more, a sample rerun (`rescoreSample`) or a fresh one-code sample (`sample`); throws the api error. */
+  onStartRun: (codeId: number, rescoreSample?: boolean, sample?: boolean) => Promise<void>;
   /** Starts a bulk run for the code; throws the api error (e.g. a 409 while locked). */
   onStartBulk: (codeId: number) => Promise<void>;
   /** Resumes an interrupted bulk run; throws the api error. */
   onResumeBulk: (runId: number) => Promise<void>;
+  /** This code's entry in GET /bulk/overview; undefined until it loads (and for a retired code). */
+  overview: BulkOverviewEntry | undefined;
+  /** After the header saves a name, definition or threshold edit: reloads the codebook. */
+  onEdited: () => Promise<void>;
   /** Called after any judgment or status change, so the code list can refresh agreement. */
   onChanged: () => void;
-  /** Ends a review session: "Done reviewing", or leaving the code after enough new judgments. */
+  /** "Check for drift" (the header, the deck's pause and end cards): drafts a proposal from the session's verdicts. */
   onSessionEnd: (codeId: number, judgments: number) => void;
-  onNoteSaved: (codeId: number, text: string) => void;
   /** This code's proposals, newest first; undefined until loaded. */
   proposals: Proposal[] | undefined;
   /** The drift check from this code's latest session end, if any. */
@@ -43,40 +44,9 @@ interface Props {
   onProposalDecided: (codeId: number) => Promise<void>;
   /** After a bulk run starts or resumes, and after Mark complete, Reopen or Dismiss, so the code list's bulk overview is reloaded. */
   onBulkChanged: () => void;
-  /** Bumped when the code list's corrections flag is clicked for this code; above 0 opens the list. */
+  /** Bumped when the code list's corrections flag or tray line is clicked for this code; above 0
+   * opens the list and scrolls it into view once it renders. */
   correctionsSeq: number;
-}
-
-type Section = "found" | "below_threshold" | "random" | "spot_check" | "above" | "corrections";
-
-/** A row marked as a facilitator turn in this view: it keeps its place, with an undo line. */
-interface JustMarked {
-  section: Section;
-  index: number;
-  row: Row;
-}
-
-export interface Judged {
-  codeId: number;
-  highlightIds: number[];
-  applied: boolean;
-  /** Set by a star, which also applies the code. */
-  starred?: boolean;
-}
-
-function formatPercent(p: number | null): string {
-  return p === null ? "—" : `${Math.round(p * 100)}%`;
-}
-
-const SOURCE_LABELS: Record<RowSource, { label: string; title: string }> = {
-  sample: { label: "sample", title: "From the latest sample run" },
-  search: { label: "search", title: "A similarity pick from Find more" },
-  random: { label: "random", title: "A random pick from Find more" },
-  bulk: { label: "bulk", title: "From the code's bulk run" },
-};
-
-function formatNumber(x: number | null, digits = 2): string {
-  return x === null ? "—" : x.toFixed(digits);
 }
 
 export default function ReviewPane({
@@ -85,13 +55,13 @@ export default function ReviewPane({
   activeCodes,
   refreshKey,
   run,
-  onFindMore,
-  onRescoreSample,
+  onStartRun,
   onStartBulk,
   onResumeBulk,
+  overview,
+  onEdited,
   onChanged,
   onSessionEnd,
-  onNoteSaved,
   proposals,
   drift,
   onProposalUpdated,
@@ -102,27 +72,22 @@ export default function ReviewPane({
 }: Props) {
   const [data, setData] = useState<ReviewData | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [findMoreError, setFindMoreError] = useState<string | null>(null);
-  const [startingFindMore, setStartingFindMore] = useState(false);
-  const [selected, setSelected] = useState<Set<number>>(new Set());
-  // Distinct highlights judged for this code (not other codes) since it was opened.
-  const [sessionJudged, setSessionJudged] = useState<Set<number>>(new Set());
-  const sessionCount = sessionJudged.size;
+  // Distinct highlights judged for this code since its last "Check for drift" (lib/session.ts).
+  const [sessionCount, setSessionCount] = useState(() => sessionIds(codeId).size);
   const [noteOpen, setNoteOpen] = useState(false);
   // The note stays mounted once opened, so a save still in flight when collapsed can report.
   const [noteMounted, setNoteMounted] = useState(false);
-  const [belowOpen, setBelowOpen] = useState(false);
-  // A proposal's disagreements, outlined after "Based on N disagreements" is clicked.
-  const [flagged, setFlagged] = useState<Set<number>>(new Set());
-  // A new object per click, so clicking again scrolls again.
-  const [scrollTarget, setScrollTarget] = useState<{ id: number } | null>(null);
-  const [flagMessage, setFlagMessage] = useState<string | null>(null);
-  const [justMarked, setJustMarked] = useState<Map<number, JustMarked>>(new Map());
   const [bulk, setBulk] = useState<BulkState | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
-  // The spot-check and the bulk run it was drawn from; it is dropped once that run is no longer current.
+  // The spot-check and the bulk run it was drawn from. The draw is seeded by the run and keeps
+  // highlights judged after the run first finished, so a refetch returns the same rows with their
+  // current verdicts; rows are also patched locally for instant feedback. It is dropped once that
+  // run is no longer current.
   const [spotCheck, setSpotCheck] = useState<SpotCheck | null>(null);
   const [spotCheckRunId, setSpotCheckRunId] = useState<number | null>(null);
+  const [spotCheckError, setSpotCheckError] = useState<string | null>(null);
+  // Bumped by "Try again" after a failed spot-check fetch.
+  const [spotRetry, setSpotRetry] = useState(0);
   if (spotCheck !== null && bulk !== null && (bulk.state === "stale" || bulk.run?.id !== spotCheckRunId)) {
     setSpotCheck(null);
     setSpotCheckRunId(null);
@@ -133,47 +98,35 @@ export default function ReviewPane({
     setSeenCorrectionsSeq(correctionsSeq);
     if (correctionsSeq > 0) setShowCorrections(true);
   }
-  // Highlights the Bulk view lists, so a review refetch keeps their selection.
-  const bulkShownRef = useRef<Set<number>>(new Set());
-  const onBulkShownChange = useCallback((ids: number[]) => {
-    bulkShownRef.current = new Set(ids);
-  }, []);
-
-  useEffect(() => {
-    if (scrollTarget === null) return;
-    document.getElementById(`hl-${scrollTarget.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [scrollTarget]);
-
-  // App remounts this component per code (key={codeId}), so unmounting means leaving the code.
-  const sessionRef = useRef({ codeId, count: 0, onSessionEnd, bulkRunning: false });
-  const bulkRunning = bulk?.state === "running";
-  useEffect(() => {
-    sessionRef.current = { codeId, count: sessionCount, onSessionEnd, bulkRunning };
-  }, [codeId, sessionCount, onSessionEnd, bulkRunning]);
-  useEffect(() => {
-    const session = sessionRef;
-    return () => {
-      const { codeId: id, count, onSessionEnd: end, bulkRunning: running } = session.current;
-      // Leaving a code mid bulk run is checking on the run, not ending a review.
-      if (count >= SESSION_END_MIN_JUDGMENTS && !running) end(id, count);
-    };
-  }, []);
+  const correctionsRef = useRef<HTMLDivElement>(null);
+  const scrolledCorrectionsSeq = useRef(0);
+  // Reviewing, Ready and Out of date judge on the deck; Tagged and Finished on the spot-check.
+  const stage = overview
+    ? stageOf(overview)
+    : bulk?.state === "done" || bulk?.state === "running"
+      ? "tagged"
+      : "reviewing";
+  const deckStage = stage === "reviewing" || stage === "ready" || stage === "out_of_date";
+  // A running bulk run shows only the header's progress bar.
+  const spotRunId = !deckStage && bulk?.state === "done" ? (bulk.run?.id ?? null) : null;
 
   // Only the newest review request may set data, so a slow older response can't overwrite it.
   const requestRef = useRef(0);
+  // Deck rows patched after a saved change, numbered. A review fetched before a patch's change
+  // was saved still holds the older row, so the patch is laid over it until a fetch started
+  // after the patch returns.
+  const patchSeq = useRef(0);
+  const patches = useRef(new Map<number, { row: Row; seq: number }>());
   const fetchReview = useCallback(() => {
     const request = ++requestRef.current;
+    const startedAt = patchSeq.current;
     return api.review(codeId).then(
       (d) => {
         if (request !== requestRef.current) return;
-        setData(d);
+        for (const [id, p] of patches.current) if (p.seq <= startedAt) patches.current.delete(id);
+        const overlay = (rows: Row[]) => rows.map((r) => patches.current.get(r.highlight_id)?.row ?? r);
+        setData({ ...d, deck: overlay(d.deck), deck_below: overlay(d.deck_below) });
         setError(null);
-        const shown = new Set([...d.found, ...d.below_threshold, ...d.random].map((r) => r.highlight_id));
-        for (const id of bulkShownRef.current) shown.add(id);
-        setSelected((prev) => {
-          const kept = [...prev].filter((id) => shown.has(id));
-          return kept.length === prev.size ? prev : new Set(kept);
-        });
       },
       (err) => {
         if (request === requestRef.current) setError(errorDetail(err));
@@ -208,86 +161,79 @@ export default function ReviewPane({
     };
   }, [fetchReview, fetchBulk, codebook, refreshKey]);
 
-  /** `judged` is the code and highlights of a judgment just written, or null for a status change. */
-  const afterChange = useCallback(
-    async (judged: Judged | null) => {
-      if (judged && judged.codeId === codeId) {
-        setSessionJudged((prev) => new Set([...prev, ...judged.highlightIds]));
+  // Only the newest spot-check request may set it, so a response from before a verdict can't
+  // overwrite the patched row.
+  const spotRequestRef = useRef(0);
+  const fetchSpotCheck = useCallback(() => {
+    if (spotRunId === null) return;
+    const request = ++spotRequestRef.current;
+    api.spotCheck(codeId).then(
+      (drawn) => {
+        if (request !== spotRequestRef.current) return;
+        setSpotCheck(drawn);
+        setSpotCheckRunId(spotRunId);
+        setSpotCheckError(null);
+      },
+      (err) => {
+        if (request === spotRequestRef.current) setSpotCheckError(errorDetail(err));
       }
-      if (judged) {
-        setSpotCheck((prev) =>
-          prev && {
-            above: patchJudged(prev.above, judged, codeId),
-            below: patchJudged(prev.below, judged, codeId),
-          }
-        );
+    );
+  }, [codeId, spotRunId]);
+
+  useEffect(() => {
+    const requests = spotRequestRef;
+    fetchSpotCheck();
+    return () => {
+      requests.current++;
+    };
+  }, [fetchSpotCheck, codebook, refreshKey, spotRetry]);
+
+  // The header's corrections render only once the review, bulk state and overview have loaded, so
+  // each new seq scrolls the first time the section exists.
+  useEffect(() => {
+    if (correctionsSeq === 0 || scrolledCorrectionsSeq.current === correctionsSeq) return;
+    if (!correctionsRef.current) return;
+    scrolledCorrectionsSeq.current = correctionsSeq;
+    correctionsRef.current.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, [correctionsSeq, showCorrections, data, bulk, overview, deckStage]);
+
+  /** A deck or below-threshold row changed: patch it in place, so the current card stays, and
+   * refetch in the background for the unlock, the code list and the other sections. */
+  const rowChanged = useCallback(
+    (row: Row, action: VerdictAction | null) => {
+      patches.current.set(row.highlight_id, { row, seq: ++patchSeq.current });
+      const patch = (rows: Row[]) => rows.map((r) => (r.highlight_id === row.highlight_id ? row : r));
+      setData((prev) => prev && { ...prev, deck: patch(prev.deck), deck_below: patch(prev.deck_below) });
+      if (action !== null && isVerdict(action, row)) {
+        addToSession(codeId, row.highlight_id);
+        setSessionCount(sessionIds(codeId).size);
       }
-      await Promise.all([fetchReview(), fetchBulk()]);
+      fetchReview();
+      fetchBulk();
       onChanged();
     },
     [codeId, fetchReview, fetchBulk, onChanged]
   );
 
-  async function markFacilitator(row: Row, section: Section, index: number) {
-    await api.setFacilitator([row.highlight_id], true);
-    setJustMarked((prev) => new Map(prev).set(row.highlight_id, { section, index, row }));
-    await afterChange(null);
+  /** A verdict on the Tagged page (a band, the tagged list or a correction): patch the
+   * spot-check in place, count it in the session, and refresh the header and code list. */
+  function taggedRowChanged(row: Row, action: VerdictAction | null) {
+    setSpotCheck((prev) => prev && mapSpotRows(prev, (rows) => replaceRow(rows, row)));
+    if (action !== null && isVerdict(action, row)) {
+      addToSession(codeId, row.highlight_id);
+      setSessionCount(sessionIds(codeId).size);
+    }
+    fetchReview();
+    fetchBulk();
+    fetchSpotCheck();
+    onChanged();
   }
 
   async function unmarkFacilitator(highlightId: number) {
     await api.setFacilitator([highlightId], false);
-    setJustMarked((prev) => {
-      const next = new Map(prev);
-      next.delete(highlightId);
-      return next;
-    });
-    await afterChange(null);
-  }
-
-  async function afterBulk(judged: Judged | null) {
-    await afterChange(judged);
-    setSelected(new Set());
-  }
-
-  async function findMore(rescore = false) {
-    setStartingFindMore(true);
-    setFindMoreError(null);
-    try {
-      await (rescore ? onRescoreSample(codeId) : onFindMore(codeId));
-    } catch (err) {
-      setFindMoreError(errorDetail(err));
-    } finally {
-      setStartingFindMore(false);
-    }
-  }
-
-  async function startBulk(id: number) {
-    try {
-      await onStartBulk(id);
-      onBulkChanged();
-    } finally {
-      await fetchBulk();
-    }
-  }
-
-  async function resumeBulk(runId: number) {
-    try {
-      await onResumeBulk(runId);
-      onBulkChanged();
-    } finally {
-      await fetchBulk();
-    }
-  }
-
-  async function cancelBulk(runId: number) {
-    await api.cancelRun(runId);
-  }
-
-  async function loadSpotCheck() {
-    const runId = bulk?.run?.id ?? null;
-    const drawn = await api.spotCheck(codeId);
-    setSpotCheck(drawn);
-    setSpotCheckRunId(runId);
+    await Promise.all([fetchReview(), fetchBulk()]);
+    fetchSpotCheck();
+    onChanged();
   }
 
   async function bulkChanged() {
@@ -295,175 +241,149 @@ export default function ReviewPane({
     onBulkChanged();
   }
 
-  function showDisagreements(ids: number[]) {
-    setFlagged(new Set(ids));
-    const wanted = new Set(ids);
-    const shown = data ? [...data.found, ...data.below_threshold, ...data.random] : [];
-    const first = shown.find((r) => wanted.has(r.highlight_id));
-    if (!first) {
-      setFlagMessage("None of these highlights are in this review.");
+  async function markComplete() {
+    const shown = spotCheck ? [...spotCheck.bands.flatMap((b) => b.rows), ...spotCheck.below_threshold] : [];
+    await api.markComplete(codeId, null, shown.map((r) => r.highlight_id));
+    await bulkChanged();
+  }
+
+  function retrySpotCheck() {
+    setSpotCheckError(null);
+    setSpotRetry((n) => n + 1);
+  }
+
+  async function reopen() {
+    await api.reopenCode(codeId);
+    await bulkChanged();
+  }
+
+  async function dismissed() {
+    setShowCorrections(false);
+    await bulkChanged();
+  }
+
+  /** A change in the proposal panel. Its rows carry no deck fields (source), so only the verdict
+   * fields, or for a chip (`action` null) the other codes, are laid over a deck or spot-check row;
+   * otherwise the deck's rule applies. */
+  function proposalRowChanged(row: Row, action: VerdictAction | null) {
+    const verdict: Partial<Row> =
+      action === null
+        ? { other_codes: row.other_codes }
+        : {
+            human: row.human,
+            final: row.final,
+            edge_case: row.edge_case,
+            starred: row.starred,
+            facilitator: row.facilitator,
+          };
+    const patch = (rows: Row[]) => rows.map((r) => (r.highlight_id === row.highlight_id ? { ...r, ...verdict } : r));
+    setSpotCheck((prev) => prev && mapSpotRows(prev, patch));
+    fetchSpotCheck();
+    const shown = data ? [...data.deck, ...data.deck_below].find((r) => r.highlight_id === row.highlight_id) : undefined;
+    if (shown) {
+      rowChanged({ ...shown, ...verdict }, action);
       return;
     }
-    const inView = shown.filter((r) => wanted.has(r.highlight_id)).length;
-    setFlagMessage(inView < ids.length ? `${inView} of ${ids.length} disagreements are in this review.` : null);
-    if (data?.below_threshold.some((r) => wanted.has(r.highlight_id))) setBelowOpen(true);
-    setScrollTarget({ id: first.highlight_id });
+    if (action !== null && isVerdict(action, row)) {
+      addToSession(codeId, row.highlight_id);
+      setSessionCount(sessionIds(codeId).size);
+    }
+    fetchReview();
+    fetchBulk();
+    onChanged();
   }
 
-  function endSession() {
-    onSessionEnd(codeId, sessionCount);
-    setSessionJudged(new Set());
-  }
-
-  function toggle(id: number) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
-  function toggleAll(rows: Row[], on: boolean) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      for (const r of rows) {
-        if (on) next.add(r.highlight_id);
-        else next.delete(r.highlight_id);
-      }
-      return next;
-    });
+  function checkDrift() {
+    onSessionEnd(codeId, sessionIds(codeId).size);
+    clearSession(codeId);
+    setSessionCount(0);
   }
 
   if (error && !data) return <p className="error">{error}</p>;
   if (!data) return <p className="muted">Loading review…</p>;
 
-  const a = data.agreement;
-  const anyRunning = run?.status === "running";
-  const findingMore = anyRunning && run?.scope_code_id === codeId;
-  const rescoring = anyRunning && run?.summary?.rescore_of != null && run.summary.code_id === codeId;
-  const findMoreCount = data.find_more_run_ids.length;
-  // Matches the backend's find-more refusal: a done current bulk run with no unanswered highlights.
-  const bulkDone = bulk?.state === "done" && (bulk.totals?.unanswered ?? 0) === 0;
   const liveBulk = run?.summary?.kind === "bulk" && run.summary.code_id === codeId ? run : null;
   const otherCodes = activeCodes.filter((c) => c.id !== codeId);
-  const rowProps = {
-    codeId,
-    otherCodes,
-    selected,
-    flagged,
-    justMarked,
-    onToggle: toggle,
-    onJudged: afterChange,
-    onUnstarred: async (highlightId: number) => {
-      const unstar = (rows: Row[]) =>
-        rows.map((r) => (r.highlight_id === highlightId ? { ...r, starred: false } : r));
-      setSpotCheck((prev) => prev && { above: unstar(prev.above), below: unstar(prev.below) });
-      await afterChange(null);
-    },
-    onFacilitator: markFacilitator,
-    onUndoFacilitator: unmarkFacilitator,
-  };
-  const renderBulkRows: RenderRows = (title, section, rows, empty) => (
-    <RowList
-      title={title}
-      section={section}
-      rows={rows.filter((r) => !justMarked.has(r.highlight_id))}
-      empty={empty}
-      onToggleAll={toggleAll}
-      {...rowProps}
+  const family = codebook.codes.find((p) => p.id === codeId || p.children.some((c) => c.id === codeId));
+  const code = family && (family.id === codeId ? family : family.children.find((c) => c.id === codeId));
+  const complete = overview?.complete ?? bulk?.complete ?? false;
+
+  const proposalPanel = (
+    <ProposalPanel
+      proposals={proposals}
+      drift={drift}
+      stage={stage}
+      onUpdated={onProposalUpdated}
+      onRefresh={() => onProposalsRefresh(codeId)}
+      onDecided={() => onProposalDecided(codeId)}
+      onRowChanged={proposalRowChanged}
+      activeCodes={activeCodes}
     />
   );
-  const showBulkView = bulk !== null && (bulk.state === "done" || bulk.state === "interrupted" || bulk.state === "stale");
-  const corrections = bulk?.corrections;
-  const facilitatorRows = data.facilitator.filter((r) => !justMarked.has(r.highlight_id));
-  const family = codebook.codes.find((p) => p.id === codeId || p.children.some((c) => c.id === codeId));
 
   return (
     <div className="review">
-      <header className="review-header">
-        <div>
+      {code && overview && bulk ? (
+        <CodeHeader
+          code={code}
+          stage={stage}
+          overview={overview}
+          unlock={bulk.unlock}
+          sessionCount={sessionCount}
+          onCheckDrift={checkDrift}
+          onEdited={onEdited}
+          run={run}
+          bulkRun={liveBulk ?? bulk.run}
+          bulkState={bulk.state}
+          bulkUnanswered={bulk.totals?.unanswered ?? 0}
+          onStartRun={onStartRun}
+          onStartBulk={onStartBulk}
+          onResumeBulk={onResumeBulk}
+          onBulkChanged={bulkChanged}
+          onMarkComplete={markComplete}
+          markCompleteHint={
+            spotCheck !== null
+              ? null
+              : spotCheckError !== null
+                ? { disabled: false, title: "The spot-check didn't load, so no spot-check will be recorded." }
+                : { disabled: true, title: "Waiting for the spot-check to load" }
+          }
+          onReopen={reopen}
+          onToggleCorrections={() => setShowCorrections((open) => !open)}
+          correctionsOpen={!deckStage && showCorrections}
+          corrections={
+            <div ref={correctionsRef} className="corrections-anchor">
+              <TaggedCorrections
+                codeId={codeId}
+                activeCodes={activeCodes}
+                threshold={code.threshold}
+                onRowChanged={taggedRowChanged}
+                onDismissed={dismissed}
+              />
+            </div>
+          }
+        >
+          {proposalPanel}
+        </CodeHeader>
+      ) : (
+        <>
           <h2>{data.code.name}</h2>
-          <div className="review-meta">
-            <span>Threshold {data.code.threshold}</span>
-            <span title="Highlights with both a human and an AI judgment">
-              n={a.n} · match {formatPercent(a.percent_match)} · κ {formatNumber(a.kappa)}
-            </span>
-            <span>{data.sample_run_id === null ? "No sample run yet" : `Sample run #${data.sample_run_id}`}</span>
-            {findMoreCount > 0 && (
-              <span title={`Runs ${data.find_more_run_ids.join(", ")}`}>
-                {findMoreCount} find-more run{findMoreCount === 1 ? "" : "s"}
-              </span>
-            )}
-          </div>
-          <div className="find-more">
-            <button
-              onClick={() => findMore()}
-              disabled={startingFindMore || anyRunning || bulkDone}
-              title={
-                bulkDone
-                  ? "every highlight already has a Jev call"
-                  : anyRunning && !findingMore
-                    ? "Another run is running"
-                    : undefined
-              }
-            >
-              Find more for this code
-            </button>{" "}
-            <button
-              onClick={() => findMore(true)}
-              disabled={startingFindMore || anyRunning || data.sample_run_id === null}
-              title={
-                anyRunning && !rescoring
-                  ? "Another run is running"
-                  : "Ask Jev about this code again on the sample's highlights, under the current definition. Your verdicts stay."
-              }
-            >
-              Rerun sample for this code
-            </button>
-            {findingMore && run && (
-              <span className="muted">
-                {" "}
-                Finding more… {run.requests} requests
-                {run.summary?.codes?.[String(codeId)] && `, ${run.summary.codes[String(codeId)].positives} positives`}
-              </span>
-            )}
-            {rescoring && run && (
-              <span className="muted">
-                {" "}
-                Rerunning sample… {run.requests} requests
-              </span>
-            )}
-            {findMoreError && <p className="error">{findMoreError}</p>}
-          </div>
-          <BulkTaggingPanel
-            codeId={codeId}
-            state={bulk}
-            run={liveBulk ?? bulk?.run ?? null}
-            anyRunning={anyRunning}
-            onStart={startBulk}
-            onCancel={cancelBulk}
-            onResume={resumeBulk}
-          />
-          {corrections && corrections.count > 0 && (
-            <button
-              className={`corrections-flag${corrections.warn ? " warn" : ""}`}
-              onClick={() => setShowCorrections(true)}
-              title="Verdicts that overturned Jev's call; click to list them"
-            >
-              ⚑ {corrections.count} corrections since bulk run
-            </button>
-          )}
-          {bulkError && <p className="error">{bulkError}</p>}
-        </div>
-        <div className="session">
-          <span title="Highlights judged since this code was opened">{sessionCount} judged this session</span>
-          <button onClick={endSession} disabled={sessionCount === 0}>
-            Done reviewing
-          </button>
-        </div>
-      </header>
+          {proposalPanel}
+        </>
+      )}
+      {bulkError && <p className="error">{bulkError}</p>}
       {error && <p className="error">{error}</p>}
+      {spotRunId !== null && (
+        <TaggedView
+          codeId={codeId}
+          activeCodes={activeCodes}
+          spotCheck={spotCheck}
+          spotCheckError={spotCheck === null ? spotCheckError : null}
+          onRetrySpotCheck={retrySpotCheck}
+          complete={complete}
+          onRowChanged={taggedRowChanged}
+        />
+      )}
       {family && (
         <details
           className="family-note-panel"
@@ -475,177 +395,37 @@ export default function ReviewPane({
           }}
         >
           <summary>Family notes: {family.name}</summary>
-          {noteMounted && (
-            <FamilyNote
-              codeId={family.id}
-              open={noteOpen}
-              onSaved={(note) => onNoteSaved(note.code_id, note.text)}
-            />
-          )}
+          {noteMounted && <FamilyNote codeId={family.id} open={noteOpen} />}
         </details>
       )}
-      <ProposalPanel
-        proposals={proposals}
-        drift={drift}
-        onUpdated={onProposalUpdated}
-        onRefresh={() => onProposalsRefresh(codeId)}
-        onDecided={() => onProposalDecided(codeId)}
-        onShowDisagreements={showDisagreements}
-        onJudged={afterChange}
-      />
-      {flagMessage && <p className="muted">{flagMessage}</p>}
-      {showBulkView && bulk && (
-        <BulkTaggingView
+      {deckStage && (
+        <ReviewDeck
           codeId={codeId}
-          bulk={bulk}
-          spotCheck={spotCheck}
-          onLoadSpotCheck={loadSpotCheck}
-          showCorrections={showCorrections}
-          onCloseCorrections={() => setShowCorrections(false)}
-          onBulkChanged={bulkChanged}
-          onShownChange={onBulkShownChange}
-          renderRows={renderBulkRows}
+          threshold={data.code.threshold}
+          deck={data.deck}
+          below={data.deck_below}
+          otherCodes={otherCodes}
+          sessionCount={sessionCount}
+          onRowChanged={rowChanged}
+          onCheckDrift={checkDrift}
+          onFindMore={() => onStartRun(codeId)}
+          findMoreBlocked={run?.status === "running" ? "Another run is running" : null}
         />
       )}
-      {selected.size > 0 && (
-        <BulkBar
-          codeId={codeId}
-          selectedIds={[...selected]}
-          activeCodes={activeCodes}
-          onDone={afterBulk}
-          onClear={() => setSelected(new Set())}
-        />
-      )}
-      <RowList
-        title="Found"
-        section="found"
-        rows={data.found}
-        empty="Nothing found yet."
-        onToggleAll={toggleAll}
-        {...rowProps}
-      />
-      {data.below_threshold.length > 0 && (
-        <details className="below-threshold" open={belowOpen} onToggle={(e) => setBelowOpen(e.currentTarget.open)}>
-          <summary>Below threshold ({data.below_threshold.length})</summary>
-          <RowList
-            title="Below threshold"
-            section="below_threshold"
-            rows={data.below_threshold}
-            empty=""
-            onToggleAll={toggleAll}
-            {...rowProps}
-          />
-        </details>
-      )}
-      <div className="divider">Random sample</div>
-      <RowList
-        title="Random sample"
-        section="random"
-        rows={data.random}
-        empty="No random sample."
-        onToggleAll={toggleAll}
-        {...rowProps}
-      />
-      {facilitatorRows.length > 0 && (
+      {data.facilitator.length > 0 && (
         <details className="facilitator-turns">
-          <summary>Facilitator turns ({facilitatorRows.length})</summary>
+          <summary>Facilitator turns ({data.facilitator.length})</summary>
           <p className="muted">
             Left out of every code's review, sample runs, Find more, agreement and Jev's examples.
           </p>
           <ul>
-            {facilitatorRows.map((r) => (
+            {data.facilitator.map((r) => (
               <FacilitatorRow key={r.highlight_id} row={r} onUnmark={unmarkFacilitator} />
             ))}
           </ul>
         </details>
       )}
     </div>
-  );
-}
-
-interface RowListProps {
-  title: string;
-  section: Section;
-  rows: Row[];
-  empty: string;
-  codeId: number;
-  otherCodes: CodeOut[];
-  selected: Set<number>;
-  flagged: Set<number>;
-  justMarked: Map<number, JustMarked>;
-  onToggle: (id: number) => void;
-  onToggleAll: (rows: Row[], on: boolean) => void;
-  onJudged: (judged: Judged) => Promise<void>;
-  onUnstarred: (highlightId: number) => Promise<void>;
-  onFacilitator: (row: Row, section: Section, index: number) => Promise<void>;
-  onUndoFacilitator: (highlightId: number) => Promise<void>;
-}
-
-type ListItem = { kind: "row"; row: Row; index: number } | { kind: "marked"; row: Row };
-
-function RowList({
-  title,
-  section,
-  rows,
-  empty,
-  onToggleAll,
-  justMarked,
-  onFacilitator,
-  onUndoFacilitator,
-  ...rowProps
-}: RowListProps) {
-  const items: ListItem[] = rows.map((row, index) => ({ kind: "row", row, index }));
-  const marked = [...justMarked.values()].filter((m) => m.section === section).sort((a, b) => a.index - b.index);
-  for (const m of marked) items.splice(Math.min(m.index, items.length), 0, { kind: "marked", row: m.row });
-  if (items.length === 0) return <p className="muted">{empty}</p>;
-  const allOn = rows.length > 0 && rows.every((r) => rowProps.selected.has(r.highlight_id));
-  return (
-    <div className="row-list">
-      <label className="select-all">
-        <input type="checkbox" checked={allOn} onChange={(e) => onToggleAll(rows, e.target.checked)} /> Select all{" "}
-        {title.toLowerCase()} ({rows.length})
-      </label>
-      <ul>
-        {items.map((item) =>
-          item.kind === "row" ? (
-            <HighlightRow
-              key={item.row.highlight_id}
-              row={item.row}
-              onFacilitator={() => onFacilitator(item.row, section, item.index)}
-              {...rowProps}
-            />
-          ) : (
-            <MarkedLine key={item.row.highlight_id} row={item.row} onUndo={onUndoFacilitator} />
-          )
-        )}
-      </ul>
-    </div>
-  );
-}
-
-function MarkedLine({ row, onUndo }: { row: Row; onUndo: (highlightId: number) => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function undo() {
-    setBusy(true);
-    setError(null);
-    try {
-      await onUndo(row.highlight_id);
-    } catch (err) {
-      setError(errorDetail(err));
-      setBusy(false);
-    }
-  }
-
-  return (
-    <li className="marked-line">
-      <span>#{row.highlight_id} marked as a facilitator turn.</span>{" "}
-      <button onClick={undo} disabled={busy}>
-        Undo
-      </button>
-      {error && <p className="error">{error}</p>}
-    </li>
   );
 }
 
@@ -675,189 +455,6 @@ function FacilitatorRow({ row, onUnmark }: { row: Row; onUnmark: (highlightId: n
         Not a facilitator turn
       </button>
       {error && <p className="error">{error}</p>}
-    </li>
-  );
-}
-
-interface HighlightRowProps {
-  row: Row;
-  codeId: number;
-  otherCodes: CodeOut[];
-  selected: Set<number>;
-  flagged: Set<number>;
-  onToggle: (id: number) => void;
-  onJudged: (judged: Judged) => Promise<void>;
-  onUnstarred: (highlightId: number) => Promise<void>;
-  onFacilitator: () => Promise<void>;
-}
-
-function HighlightRow({
-  row,
-  codeId,
-  otherCodes,
-  selected,
-  flagged,
-  onToggle,
-  onJudged,
-  onUnstarred,
-  onFacilitator,
-}: HighlightRowProps) {
-  const [expanded, setExpanded] = useState(false);
-  const [picking, setPicking] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function judge(targetCodeId: number, applied: boolean) {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.judge({ code_id: targetCodeId, highlight_ids: [row.highlight_id], applied });
-      setPicking(false);
-      await onJudged({ codeId: targetCodeId, highlightIds: [row.highlight_id], applied });
-    } catch (err) {
-      setError(errorDetail(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function star() {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.star(codeId, row.highlight_id, !row.starred);
-      if (row.starred) await onUnstarred(row.highlight_id);
-      else await onJudged({ codeId, highlightIds: [row.highlight_id], applied: true, starred: true });
-    } catch (err) {
-      setError(errorDetail(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function markFacilitator() {
-    setBusy(true);
-    setError(null);
-    try {
-      await onFacilitator();
-    } catch (err) {
-      setError(errorDetail(err));
-      setBusy(false);
-    }
-  }
-
-  const applied = row.other_codes.filter((c) => c.final === true);
-  const appliedIds = new Set(applied.map((c) => c.code_id));
-  const pickable = otherCodes.filter((c) => !appliedIds.has(c.id));
-  const finalClass = row.final === true ? " final-yes" : row.final === false ? " final-no" : "";
-
-  return (
-    <li
-      id={`hl-${row.highlight_id}`}
-      className={`hl-row${finalClass}${flagged.has(row.highlight_id) ? " disagreement" : ""}`}
-    >
-      <input
-        type="checkbox"
-        checked={selected.has(row.highlight_id)}
-        onChange={() => onToggle(row.highlight_id)}
-        aria-label={`Select highlight ${row.highlight_id}`}
-      />
-      <div className="hl-body">
-        <div className="hl-meta">
-          <span>#{row.highlight_id}</span>
-          <span>conv {row.conversation_id ?? "—"}</span>
-          <span title="AI probability">AI {formatNumber(row.ai_probability)}</span>
-          <span title="Your judgment">
-            Human {row.human === "applied" ? "✓" : row.human === "not_applied" ? "✗" : "—"}
-          </span>
-          <span>{row.status}</span>
-          {row.source && (
-            <span className={`source source-${row.source}`} title={SOURCE_LABELS[row.source].title}>
-              {SOURCE_LABELS[row.source].label}
-            </span>
-          )}
-        </div>
-        <p
-          className={`hl-text${expanded ? "" : " clamped"}`}
-          onClick={() => setExpanded((e) => !e)}
-          title={expanded ? "Click to collapse" : "Click to expand"}
-        >
-          {row.text}
-        </p>
-        <div className="hl-codes">
-          {applied.map((c) => (
-            <span key={c.code_id} className="chip">
-              {c.name}
-              <button onClick={() => judge(c.code_id, false)} disabled={busy} aria-label={`Remove ${c.name}`}>
-                ×
-              </button>
-            </span>
-          ))}
-          {picking ? (
-            <select
-              value=""
-              disabled={busy}
-              onChange={(e) => {
-                if (e.target.value) judge(Number(e.target.value), true);
-              }}
-              onBlur={() => setPicking(false)}
-              autoFocus
-              aria-label="Apply another code"
-            >
-              <option value="">Pick a code…</option>
-              {pickable.map((c) => (
-                <option key={c.id} value={String(c.id)}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <button className="add-code" onClick={() => setPicking(true)} disabled={busy}>
-              + code
-            </button>
-          )}
-        </div>
-        {error && <p className="error">{error}</p>}
-      </div>
-      <div className="hl-actions">
-        <button
-          className={`star${row.starred ? " on" : ""}`}
-          onClick={star}
-          disabled={busy}
-          title={
-            row.starred
-              ? "Starred as a good example; click to unstar (the accept stays)"
-              : "Star as a good example of this code (up to 5): accepts it, and Jev always sees it as one that fits"
-          }
-          aria-pressed={row.starred}
-        >
-          {row.starred ? "★" : "☆"}
-        </button>
-        <button
-          className={`accept${row.human === "applied" ? " on" : ""}`}
-          onClick={() => judge(codeId, true)}
-          disabled={busy}
-          title="Accept: this code applies"
-        >
-          ✓
-        </button>
-        <button
-          className={`reject${row.human === "not_applied" ? " on" : ""}`}
-          onClick={() => judge(codeId, false)}
-          disabled={busy}
-          title="Reject: this code does not apply"
-        >
-          ✗
-        </button>
-        <button
-          className="facilitator"
-          onClick={markFacilitator}
-          disabled={busy}
-          title="Facilitator turn: leave this highlight out of tagging for every code"
-        >
-          Facilitator
-        </button>
-      </div>
     </li>
   );
 }

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import random
-
 import pytest
 from sqlalchemy import func, select
 
@@ -210,57 +208,6 @@ def test_rows_never_deleted(client, db, codes, highlights):  # noqa: F811
         counts.append(_count(db))
         assert set(seen) <= set(db.scalars(select(CodeCompletion.id)))
     assert counts == sorted(counts) and counts[-1] == counts[0] + 5
-
-
-# Spot-check
-
-
-def _ids(rows: list[dict]) -> set[int]:
-    return {r["highlight_id"] for r in rows}
-
-
-def test_spot_check_band_and_sizes(client, db, db_c, codes, highlights, monkeypatch):  # noqa: F811
-    a = codes["A"]
-    cfg = get_config().bulk
-    monkeypatch.setattr(cfg, "spot_check_above", 3)
-    monkeypatch.setattr(cfg, "spot_check_below", 2)
-    monkeypatch.setattr(cfg, "spot_check_band", 0.15)
-    ps = [0.9, 0.8, 0.7, 0.6, 0.5, 0.45, 0.4, 0.36, 0.3, 0.1]
-    _bulk_with(db, a, highlights, ps, total=10, answered=10)
-    hid = [h for h, _ in highlights]
-    above, band = set(hid[:5]), set(hid[5:8])
-    picked = bulk_state.spot_check(db, db_c, a, random.Random(1))
-    assert len(picked["above"]) == 3 and _ids(picked["above"]) <= above
-    assert len(picked["below"]) == 2 and _ids(picked["below"]) <= band
-    assert picked == bulk_state.spot_check(db, db_c, a, random.Random(1))
-    row = picked["above"][0]
-    assert {"highlight_id", "text", "ai_probability", "human"} <= set(row)
-    # Larger sizes take everything in range.
-    monkeypatch.setattr(cfg, "spot_check_above", 10)
-    monkeypatch.setattr(cfg, "spot_check_below", 10)
-    picked = bulk_state.spot_check(db, db_c, a, random.Random(2))
-    assert _ids(picked["above"]) == above and _ids(picked["below"]) == band
-    # The route.
-    res = client.get(f"/codes/{a}/bulk/spot_check")
-    assert res.status_code == 200
-    assert _ids(res.json()["above"]) == above and _ids(res.json()["below"]) == band
-    assert client.get("/codes/999999/bulk/spot_check").status_code == 404
-
-
-def test_spot_check_excludes_judged_and_facilitator(db, db_c, codes, highlights, facilitator):  # noqa: F811
-    a, b = codes["A"], codes["B"]
-    _bulk_with(db, a, highlights, [0.9, 0.9, 0.9, 0.9, 0.4, 0.4], total=6, answered=6)
-    _human(db, a, highlights[0], True, minutes_ago=10)
-    _human(db, a, highlights[4], False, minutes_ago=10)
-    facilitator([highlights[1][0]])
-    # Another code's AI row, and a non-bulk AI row for A, are not spot-check candidates.
-    _ai(db, b, highlights[8], 0.9, None)
-    _ai(db, a, highlights[9], 0.9, None)
-    picked = bulk_state.spot_check(db, db_c, a, random.Random(0))
-    assert _ids(picked["above"]) == {highlights[2][0], highlights[3][0]}
-    assert _ids(picked["below"]) == {highlights[5][0]}
-    # With no current bulk run there is nothing to check.
-    assert bulk_state.spot_check(db, db_c, b, random.Random(0)) == {"above": [], "below": []}
 
 
 # Runs leave complete codes out

@@ -14,7 +14,7 @@ from . import completion, embeddings, marks, search_run
 from .bulk_unlock import last_change_at, unlock_status
 from .codebook_edit import CodeNotFound
 from .completion import COMPLETED, FLAG_DISMISSED
-from .judgments import Latest, latest_by_pair, row_builder
+from .judgments import Latest, agreement_current_many, current_samples, latest_by_pair, row_builder
 
 
 def _code(db_t: Session, code_id: int) -> Code:
@@ -126,14 +126,18 @@ def _corrections(
     return sorted(out)
 
 
-def corrections(db_t: Session, code_id: int) -> list[int]:
+def corrections(db_t: Session, code_id: int, ignore_dismissed: bool = False) -> list[int]:
     """Highlight ids, ascending, whose newest verdict for the code came after the baseline (the
     latest of the current bulk run finishing, the code being marked complete, or the flag being
     dismissed) and overturns the newest AI call written before it, at the current threshold.
-    Empty unless the code's current bulk run is done."""
+    Empty unless the code's current bulk run is done. With ignore_dismissed (drift's view),
+    dismissing the flag does not move the baseline."""
     code = _code(db_t, code_id)
+    times = _completion_times(db_t, code_id)
+    if ignore_dismissed:
+        times.pop(FLAG_DISMISSED, None)
     return _corrections(
-        code, search_run.current_bulk_run(db_t, code_id), _completion_times(db_t, code_id),
+        code, search_run.current_bulk_run(db_t, code_id), times,
         _verdicts(db_t, [code_id]), marks.facilitator_ids(db_t),
     )
 
@@ -165,10 +169,13 @@ def _totals(db_t: Session, code: Code, run: SearchRun | None, facilitator: set[i
     }
 
 
+REVIEW_BUCKETS = ("human_applied", "human_not_applied", "ai_applied", "ai_not_applied", "unanswered")
+
+
 def _review_counts(
     corpus_ids: Iterable[int], latest: dict, code: Code, facilitator: set[int], n_corrections: int
 ) -> dict:
-    counts = {"human_applied": 0, "human_not_applied": 0, "ai_applied": 0, "ai_not_applied": 0, "unanswered": 0}
+    counts = dict.fromkeys(REVIEW_BUCKETS, 0)
     for hid in corpus_ids:
         if hid in facilitator:
             continue
@@ -238,25 +245,41 @@ def state(db_t: Session, db_c: Session, code_id: int) -> dict:
     }
 
 
+UNLOCK_KEYS = ("judged_since_refinement", "needed", "streak", "streak_needed")
+
+
 def overview(db_t: Session, db_c: Session) -> dict[str, dict]:
-    """Code id (as a string) -> {state, unlocked, corrections, warn, complete, totals} for every
-    active code of the current codebook. `unlocked` is computed only with no current bulk run
-    (locked, ready or stale) and is false otherwise. `totals` are the current run's, as in
-    state(); null without a current run, so a stale run's old totals don't show in the list. Verdicts for all codes and completion rows load in one query each; runs are
-    small per-code reads."""
+    """Code id (as a string) -> {state, unlocked, corrections, warn, complete, totals, unlock,
+    agreement, agreement_current, tags, corpus_total, has_sample} for every active code of the current codebook.
+    `unlocked` is computed only with no current bulk run (locked, ready or stale) and is false
+    otherwise. `totals` are the current run's, as in state(); null without a current run, so a
+    stale run's old totals don't show in the list. `unlock` holds unlock_status()'s counts and
+    `agreement` its {n, percent_match} (None when n is 0), which drives the agreement warning;
+    `agreement_current` is judgments.agreement_current_many's {n, percent_match, kappa, skipped},
+    the number the header and code list show. `tags` counts non-facilitator
+    highlights whose final is yes (human verdict, else Jev's newest call at the threshold),
+    `corpus_total` the non-facilitator corpus, as review_counts() buckets them. Verdicts,
+    latest rows, the corpus and completion rows load once; runs and unlock_status are per code."""
     codes = embeddings.current_active_codes(db_t)
+    ids = [c.id for c in codes]
     newest = search_run.newest_bulk_runs(db_t)
-    verdicts = _verdicts(db_t, [c.id for c in codes])
+    verdicts = _verdicts(db_t, ids)
+    latest = latest_by_pair(db_t, ids)
+    corpus_ids = list(search_run.corpus(db_c))
     facilitator = marks.facilitator_ids(db_t)
     complete = completion.complete_code_ids(db_t)
+    samples = current_samples(db_t)
+    current_agreement = agreement_current_many(db_t, codes)
     out: dict[str, dict] = {}
     for code in codes:
         run = newest.get(code.id)
         current = _current(db_t, run, code.id)
+        unlock = unlock_status(db_t, code.id)
         needs_unlock = current is None and (run is None or run.status != "running")
-        unlocked = needs_unlock and unlock_status(db_t, code.id)["unlocked"]
+        unlocked = needs_unlock and unlock["unlocked"]
         fixed = _corrections(code, current, _completion_times(db_t, code.id), verdicts, facilitator)
         summary = _corrections_summary(fixed)
+        counts = _review_counts(corpus_ids, latest, code, facilitator, len(fixed))
         out[str(code.id)] = {
             "state": _state_name(run, current, unlocked),
             "unlocked": unlocked,
@@ -264,6 +287,12 @@ def overview(db_t: Session, db_c: Session) -> dict[str, dict]:
             "warn": summary["warn"],
             "complete": code.id in complete,
             "totals": _totals(db_t, code, current, facilitator),
+            "unlock": {k: unlock[k] for k in UNLOCK_KEYS},
+            "agreement": {"n": unlock["agreement"]["n"], "percent_match": unlock["agreement"]["percent_match"]},
+            "agreement_current": current_agreement[code.id],
+            "tags": counts["human_applied"] + counts["ai_applied"],
+            "corpus_total": sum(counts[k] for k in REVIEW_BUCKETS),
+            "has_sample": code.id in samples,
         }
     return out
 
@@ -299,10 +328,16 @@ def bulk_highlights(db_t: Session, db_c: Session, code_id: int, page: int) -> di
 
 
 def spot_check(db_t: Session, db_c: Session, code_id: int, rng: random.Random) -> dict:
-    """{above, below}: up to `bulk.spot_check_above` random highlights the current bulk run
-    called at or above the threshold, and up to `bulk.spot_check_below` it called within
-    `bulk.spot_check_band` below it, leaving out facilitator turns and highlights with a verdict.
-    Each is placed by the bulk run's own call. Rows are shaped like review() rows."""
+    """{bands: [{center, rows}], below_threshold}: for each `bulk.spot_check_bands` center, in configured order
+    (high to low by default), up to `bulk.spot_check_per_band` random highlights the current bulk run called within
+    [center - halfwidth, center + halfwidth) (the top band also takes 1.0), and up to
+    `bulk.spot_check_below_threshold` it called below the threshold, leaving out facilitator turns
+    and highlights with a verdict for the code made before the run first finished (any verdict
+    while it has not finished). A verdict made after that keeps the highlight in, so judging the
+    spot-check never changes the draw. A band wholly below the threshold is left out; one
+    straddling it keeps only calls at or above it; one with no candidates has no rows. Candidates
+    are sorted before sampling, so the same seed gives the same draw. Rows are shaped like
+    review() rows, with their current verdict."""
     code = _code(db_t, code_id)
     cfg = get_config().bulk
     run = search_run.current_bulk_run(db_t, code_id)
@@ -317,18 +352,40 @@ def spot_check(db_t: Session, db_c: Session, code_id: int, rng: random.Random) -
                 calls[hid] = (row_id, p)
     latest = latest_by_pair(db_t, [code_id])
     facilitator_at = marks.facilitator_marked_at(db_t)
+    finished = _naive(_baseline_finish(run)) if run is not None and run.finished_at is not None else None
+    judged_before: set[int] = set()
+    for hid, first_at in db_t.execute(
+        select(Coding.highlight_id, func.min(Coding.created_at))
+        .where(Coding.code_id == code_id, Coding.is_ai_generated.is_(False))
+        .group_by(Coding.highlight_id)
+    ):
+        if finished is None or _naive(first_at) < finished:
+            judged_before.add(hid)
     open_calls = {
         hid: p
         for hid, (_, p) in calls.items()
-        if hid not in facilitator_at and latest.get((code_id, hid), Latest()).human is None
+        if p is not None and hid not in facilitator_at and hid not in judged_before
     }
-    above = sorted(h for h, p in open_calls.items() if p >= code.threshold)
-    below = sorted(h for h, p in open_calls.items() if code.threshold - cfg.spot_check_band <= p < code.threshold)
-    above = rng.sample(above, min(cfg.spot_check_above, len(above)))
-    below = rng.sample(below, min(cfg.spot_check_below, len(below)))
-    picked = above + below
+    top = max(cfg.spot_check_bands, default=None)
+    bands: list[tuple[float, list[int]]] = []
+    for center in cfg.spot_check_bands:
+        lo = round(center - cfg.spot_check_band_halfwidth, 6)
+        hi = round(center + cfg.spot_check_band_halfwidth, 6)
+        if hi <= code.threshold:
+            continue
+        pool = sorted(
+            h for h, p in open_calls.items()
+            if max(lo, code.threshold) <= p and (p < hi or (center == top and p == hi))
+        )
+        bands.append((center, rng.sample(pool, min(cfg.spot_check_per_band, len(pool)))))
+    below = sorted(h for h, p in open_calls.items() if p < code.threshold)
+    below = rng.sample(below, min(cfg.spot_check_below_threshold, len(below)))
+    picked = [h for _, ids in bands for h in ids] + below
     row = row_builder(db_t, db_c, code, latest, picked, {h: "bulk" for h in picked}, facilitator_at)
-    return {"above": [row(h) for h in above], "below": [row(h) for h in below]}
+    return {
+        "bands": [{"center": center, "rows": [row(h) for h in ids]} for center, ids in bands],
+        "below_threshold": [row(h) for h in below],
+    }
 
 
 def bulk_corrections(db_t: Session, db_c: Session, code_id: int) -> dict:
@@ -343,3 +400,19 @@ def bulk_corrections(db_t: Session, db_c: Session, code_id: int) -> dict:
     latest = latest_by_pair(db_t, [code_id])
     row = row_builder(db_t, db_c, code, latest, ids, {}, marks.facilitator_marked_at(db_t))
     return {"rows": [row(h) for h in ids]}
+
+
+def all_corrections(db_t: Session, db_c: Session) -> list[dict]:
+    """[{code_id, name, rows}] for every active, complete code of the current codebook with at
+    least one correction (dismissal respected, the overview's count), ordered by code name; rows
+    are bulk_corrections()'s for that code."""
+    complete = completion.complete_code_ids(db_t)
+    codes = [c for c in embeddings.current_active_codes(db_t) if c.id in complete]
+    verdicts = _verdicts(db_t, [c.id for c in codes])
+    facilitator = marks.facilitator_ids(db_t)
+    out = []
+    for code in sorted(codes, key=lambda c: (c.name, c.id)):
+        run = search_run.current_bulk_run(db_t, code.id)
+        if _corrections(code, run, _completion_times(db_t, code.id), verdicts, facilitator):
+            out.append({"code_id": code.id, "name": code.name, **bulk_corrections(db_t, db_c, code.id)})
+    return out

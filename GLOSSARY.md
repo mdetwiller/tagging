@@ -17,6 +17,12 @@ A highlight whose verdict for a code differs from the tagger's latest call at th
 threshold.
 _Avoid_: error, mismatch
 
+**Edge case**:
+A yes verdict the researcher flags as borderline for one code. It is stored as an applied verdict
+plus a per-code `edge_case` highlight mark, and counts as yes everywhere. Jev is sent it as a
+borderline example, and drift prompts flag it when it is a disagreement.
+_Avoid_: maybe, weak yes, partial
+
 **Outlier**:
 A highlight that still disagrees with its verdict when a proposal is tested with Jev.
 _Avoid_: residual, failure

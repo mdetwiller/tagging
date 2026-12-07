@@ -6,7 +6,7 @@ import SetupPanel from "./components/SetupPanel";
 import RunControls from "./components/RunControls";
 import CodeList from "./components/CodeList";
 import ReviewPane from "./components/ReviewPane";
-import VersionsPanel from "./components/VersionsPanel";
+import GettingStarted from "./components/GettingStarted";
 import type { DriftState } from "./components/ProposalPanel";
 
 function findCode(codes: CodeOut[], id: number | null): CodeOut | null {
@@ -30,15 +30,10 @@ export default function App() {
   const { run, error: runError, start: startRun, startBulk, resume: resumeBulk, refresh: refreshRun } = useRun(onRunFinished);
   const [overview, setOverview] = useState<RunOverview | null>(null);
   const [bulkOverview, setBulkOverview] = useState<BulkOverview | null>(null);
-  // The code whose corrections list the code list's flag asked for, numbered per click.
+  // The code whose corrections list the code list's flag or tray asked for, numbered per click.
   const [correctionsOpen, setCorrectionsOpen] = useState<{ codeId: number; seq: number } | null>(null);
   const [judgmentsChanged, setJudgmentsChanged] = useState(0);
   const onJudgmentsChanged = useCallback(() => setJudgmentsChanged((n) => n + 1), []);
-  const [noteFlags, setNoteFlags] = useState<Record<number, boolean>>({});
-  const onNoteSaved = useCallback(
-    (codeId: number, text: string) => setNoteFlags((prev) => ({ ...prev, [codeId]: text.trim() !== "" })),
-    []
-  );
 
   // Drift proposals by code id, newest first. Only codes whose proposals have been fetched have
   // an entry; each fetch is numbered so an older response can't overwrite a newer one.
@@ -72,8 +67,9 @@ export default function App() {
     api.driftSpend().then(setSpend, (err) => setLoadError(errorDetail(err)));
   }, []);
 
-  // The drift check: fire-and-forget, at most one in flight per code, so an effect that fires
-  // twice can't draft twice. Its outcome shows in that code's review view.
+  // The drift check, run only by "Check for drift" (never by leaving a code): fire-and-forget,
+  // at most one in flight per code, so a double click can't draft twice. Its outcome shows in
+  // that code's review view.
   const onSessionEnd = useCallback(
     (codeId: number, judgments: number) => {
       if (drafting.current.has(codeId)) return;
@@ -90,7 +86,13 @@ export default function App() {
         .drift(codeId, judgments)
         .then(
           (result) =>
-            settle("id" in result && result.status === "no_change" ? { kind: "no_change", reason: result.rationale } : null),
+            settle(
+              !("id" in result)
+                ? { kind: "no_disagreement" }
+                : result.status === "no_change"
+                  ? { kind: "no_change", reason: result.rationale }
+                  : null
+            ),
           (err) => settle({ kind: "error", message: errorDetail(err) })
         )
         .finally(() => {
@@ -152,21 +154,32 @@ export default function App() {
     refreshBulkOverview();
   }, [refreshBulkOverview, runsFinished, judgmentsChanged, codebook]);
 
+  // Getting started: shown by itself only before any work (see showGettingStarted), or on request
+  // from Researcher setup. Opening a code or starting the sample puts it away for this page load.
+  const [gettingStartedDismissed, setGettingStartedDismissed] = useState(false);
+  const [gettingStartedForced, setGettingStartedForced] = useState(false);
+  const leaveGettingStarted = useCallback(() => {
+    setGettingStartedDismissed(true);
+    setGettingStartedForced(false);
+  }, []);
+  const [researcherOpen, setResearcherOpen] = useState(false);
+
   const selectCode = useCallback((codeId: number) => {
+    leaveGettingStarted();
     setSelectedCodeId(codeId);
     setCorrectionsOpen(null);
-  }, []);
+  }, [leaveGettingStarted]);
   const openCorrections = useCallback((codeId: number) => {
+    leaveGettingStarted();
     setSelectedCodeId(codeId);
     setCorrectionsOpen((prev) => ({ codeId, seq: (prev?.seq ?? 0) + 1 }));
-  }, []);
+  }, [leaveGettingStarted]);
 
   useEffect(() => {
     refreshSpend();
   }, [refreshSpend]);
 
-  // Every code's proposals once per set of codes (like the code list's agreement), so the
-  // "proposal" markers show without opening each code; later fetches are per code.
+  // Every code's proposals once per set of codes; later fetches are per code.
   const codeIdsKey = useMemo(
     () => (codebook ? codebook.codes.flatMap((c) => [c, ...c.children]).map((c) => c.id).join(",") : ""),
     [codebook]
@@ -183,33 +196,12 @@ export default function App() {
     [refreshAll, refreshProposals, refreshRun]
   );
 
-  // A restore can change any code, so every loaded code's proposals are refetched for their stale marks.
-  const onRestored = useCallback(async () => {
-    await refreshAll();
-    await Promise.all(Object.keys(proposals).map((id) => refreshProposals(Number(id))));
-  }, [refreshAll, refreshProposals, proposals]);
-
-  const proposalCodeIds = useMemo(
-    () =>
-      new Set(
-        Object.entries(proposals)
-          .filter(([, list]) => list.some((p) => p.status === "suggested"))
-          .map(([id]) => Number(id))
-      ),
-    [proposals]
-  );
-
   const startSample = useCallback(() => startRun(), [startRun]);
-  const rescoreSample = useCallback((codeId: number) => startRun(codeId, true), [startRun]);
 
-  // Stale code queries (after a rename or definition edit) don't reopen setup: the codebook and
-  // highlight vectors are kept, and only Find more needs the refreshed query.
   const setupIncomplete =
     codebook === null || (embedding !== null && embedding.highlights_embedded < embedding.highlights_total);
-  const staleCodes = embedding?.stale_codes ?? 0;
-  // The panel stays open after setup completes so the import warnings and tokens used stay readable.
-  const [keepSetup, setKeepSetup] = useState(false);
-  if (setupIncomplete && !keepSetup) setKeepSetup(true);
+  // With no codebook there is nothing for a tester to do, so the researcher tools open themselves.
+  if (codebook === null && !researcherOpen) setResearcherOpen(true);
   const selected = codebook ? findCode(codebook.codes, selectedCodeId) : null;
   const codeNames = useMemo(
     () =>
@@ -218,6 +210,18 @@ export default function App() {
       ) as Record<number, string>,
     [codebook]
   );
+  // Never over existing work: no verdicts on this codebook, and no sample or find-more run for
+  // any of its codes (a running all-codes sample counts, though the overview lists it only once done).
+  const noWorkYet = useMemo(() => {
+    if (!codebook || overview === null || codebook.human_judgments > 0) return false;
+    const runningSample =
+      run?.status === "running" && run.summary?.kind === "sample" && run.summary.code_id == null;
+    if (runningSample) return false;
+    return !codebook.codes
+      .flatMap((c) => [c, ...c.children])
+      .some((c) => overview.samples[String(c.id)] || overview.find_more[String(c.id)]);
+  }, [codebook, overview, run]);
+  const showGettingStarted = codebook && (gettingStartedForced || (noWorkYet && !gettingStartedDismissed));
   const activeCodes = useMemo(
     () => (codebook ? codebook.codes.flatMap((c) => [c, ...c.children]).filter((c) => c.status === "ACTIVE") : []),
     [codebook]
@@ -233,62 +237,65 @@ export default function App() {
           </a>
         </div>
         {loadError && <p className="error">Could not reach the backend: {loadError}</p>}
-        {(setupIncomplete || keepSetup) && (
-          <SetupPanel
-            codebook={codebook ?? null}
-            embedding={embedding}
-            onChanged={refreshAll}
-            onClose={setupIncomplete ? null : () => setKeepSetup(false)}
-          />
-        )}
-        {!setupIncomplete && !keepSetup && codebook && (
-          <section className="panel setup-summary">
-            <p className="muted">
-              Codebook: {codebook.name}.
-              {embedding && ` ${embedding.highlights_embedded.toLocaleString()} highlights embedded.`}
-            </p>
-            {staleCodes > 0 && (
-              <p className="warn">
-                {staleCodes === 1 ? "1 edited code needs" : `${staleCodes} edited codes need`} a new query embedding
-                before Find more works for it.
-              </p>
-            )}
-            <button onClick={() => setKeepSetup(true)}>{staleCodes > 0 ? "Update embeddings" : "Open setup"}</button>
-          </section>
-        )}
-        <RunControls
-          run={run}
-          sampleSize={overview?.sample_size ?? null}
-          pollError={runError}
-          codeNames={codeNames}
-          onStartSample={startSample}
-        />
-        {spend && (
-          <p className="muted drift-spend">
-            Drift tokens today: {spend.today_tokens.toLocaleString()} of {spend.cap_tokens.toLocaleString()}
-          </p>
-        )}
-        {codebook && <VersionsPanel codebook={codebook} onRestored={onRestored} />}
+        <RunControls run={run} pollError={runError} codeNames={codeNames} />
         {codebook === undefined && <p className="muted">Loading codebook…</p>}
         {codebook && (
           <CodeList
             codebook={codebook}
-            run={run}
-            overview={overview}
             selectedCodeId={selectedCodeId}
             onSelect={selectCode}
             onEdited={refreshAll}
-            agreementKey={runsFinished + judgmentsChanged}
-            noteFlags={noteFlags}
-            onNoteSaved={onNoteSaved}
-            proposalCodeIds={proposalCodeIds}
             bulkOverview={bulkOverview}
             onOpenCorrections={openCorrections}
           />
         )}
+        <div className="researcher">
+          <button
+            className="link researcher-toggle"
+            aria-expanded={researcherOpen}
+            onClick={() => setResearcherOpen((o) => !o)}
+          >
+            Researcher setup
+          </button>
+          {researcherOpen && (
+            <>
+              <SetupPanel
+                codebook={codebook ?? null}
+                embedding={embedding}
+                onChanged={refreshAll}
+                onClose={setupIncomplete ? null : () => setResearcherOpen(false)}
+              />
+              {spend && (
+                <p className="muted drift-spend">
+                  Drift tokens today: {spend.today_tokens.toLocaleString()} of {spend.cap_tokens.toLocaleString()}
+                </p>
+              )}
+              {codebook && (
+                <button
+                  className="link"
+                  onClick={() => {
+                    setGettingStartedForced(true);
+                    setSelectedCodeId(null);
+                  }}
+                >
+                  Show Getting started
+                </button>
+              )}
+            </>
+          )}
+        </div>
       </aside>
       <main className="main">
-        {selected && codebook ? (
+        {showGettingStarted ? (
+          <GettingStarted
+            codebook={codebook}
+            sampleSize={overview?.sample_size ?? null}
+            running={run?.status === "running"}
+            onChanged={refreshAll}
+            onStartSample={startSample}
+            onStarted={leaveGettingStarted}
+          />
+        ) : selected && codebook ? (
           <ReviewPane
             key={selected.id}
             codeId={selected.id}
@@ -296,13 +303,13 @@ export default function App() {
             activeCodes={activeCodes}
             refreshKey={runsFinished}
             run={run}
-            onFindMore={startRun}
-            onRescoreSample={rescoreSample}
+            onStartRun={startRun}
             onStartBulk={startBulk}
             onResumeBulk={resumeBulk}
+            overview={bulkOverview?.[String(selected.id)]}
+            onEdited={refreshAll}
             onChanged={onJudgmentsChanged}
             onSessionEnd={onSessionEnd}
-            onNoteSaved={onNoteSaved}
             proposals={proposals[selected.id]}
             drift={driftStates[selected.id]}
             onProposalUpdated={onProposalUpdated}

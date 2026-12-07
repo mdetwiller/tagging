@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tagging redesign prototype</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: -apple-system, system-ui, sans-serif; font-size:14px; color:#222; background:#ecebe7; }
+  .tabs { display:flex; gap:4px; padding:10px 14px 0; align-items:flex-end; }
+  .tabs button { border:1px solid #ccc; border-bottom:none; background:#ddd; padding:7px 14px; border-radius:7px 7px 0 0; font-size:13px; cursor:pointer; }
+  .tabs button.on { background:#fff; font-weight:600; }
+  .tabs .hint { margin-left:auto; color:#777; font-size:12px; padding-bottom:6px; }
+  .frame { background:#fff; margin:0 14px 14px; border:1px solid #ccc; border-radius:0 8px 8px 8px; min-height:760px; display:flex; overflow:hidden; }
+  .screen { display:none; width:100%; } .screen.on { display:flex; }
+  .q { color:#999; font-size:12px; }
+  button { font-family:inherit; cursor:pointer; }
+  [data-tip] { position:relative; }
+  [data-tip]:hover::after { content:attr(data-tip); position:absolute; left:50%; top:calc(100% + 6px); transform:translateX(-50%); background:#333; color:#fff; font-size:12px; font-weight:400; line-height:1.4; padding:7px 9px; border-radius:6px; white-space:pre-line; width:max-content; max-width:280px; z-index:20; text-align:left; }
+
+  /* sidebar */
+  .side { width:250px; flex:none; background:#f7f7f5; border-right:1px solid #e3e3e3; padding:16px 12px; font-size:13px; }
+  .bar { height:6px; background:#e4e4e0; border-radius:3px; overflow:hidden; margin:6px 0 3px; }
+  .bar > div { height:100%; background:#7fa889; }
+  .code { display:flex; align-items:center; gap:8px; padding:6px 8px; border-radius:5px; color:#333; cursor:pointer; }
+  .code:hover { background:#eeeeea; }
+  .code.sel { background:#fff; box-shadow:0 0 0 1px #ccc; font-weight:600; }
+  .code .n { flex:1; }
+  .tagpill.p-rev { background:#ececea; color:#666; } .tagpill.p-ready { background:#e2ecfa; color:#2a5ea8; } .tagpill.p-out { background:#faf0cf; color:#8a6a00; }
+  .code .tagpill { min-width:40px; text-align:center; flex:none; font-variant-numeric:tabular-nums; }
+  .code .x { width:34px; text-align:right; flex:none; font-variant-numeric:tabular-nums; }
+  .code .segs { width:40px; flex:none; display:inline-flex; gap:2px; justify-content:center; }
+  .segs i { width:6px; height:6px; border-radius:50%; border:1px solid #c4c4be; display:block; }
+  .segs.s-rev i.f { background:#8d8d88; border-color:#8d8d88; } .segs.s-ready i { background:#3d7fd6; border-color:#3d7fd6; }
+  .caret { border:none; background:none; color:#666; padding:0 4px; display:inline-flex; align-items:center; align-self:center; height:16px; }
+  .caret svg { display:block; transition:transform .15s; }
+  .caret.shut svg { transform:rotate(-90deg); }
+  .code .fslot { width:12px; flex:none; text-align:center; }
+  .tagpill { background:#e3f0e6; color:#2d6a3c; font-size:11px; font-weight:600; border-radius:9px; padding:1px 7px; }
+  .code .x { color:#999; font-size:11px; font-weight:400; }
+  .dot { width:9px; height:9px; border-radius:50%; flex:none; display:inline-block; }
+  .d-rev { background:#b5b5b0; } .d-ready { background:#3d7fd6; } .d-tag { background:#3f9a59; } .d-out { background:#e0b020; }
+  .check { color:#3f9a59; font-size:12px; width:9px; flex:none; }
+  .flag { color:#d08a00; font-size:12px; }
+  .grp { margin:16px 8px 4px; font-size:11px; color:#999; text-transform:uppercase; letter-spacing:.05em; cursor:pointer; }
+
+  /* main */
+  .main { flex:1; padding:20px 30px; min-width:0; }
+  .hdr { border-bottom:1px solid #eee; padding-bottom:14px; }
+  .top { display:flex; justify-content:space-between; align-items:flex-start; gap:20px; }
+  .name { font-size:22px; font-weight:650; outline:none; border-radius:4px; padding:0 3px; margin-left:-3px; }
+  [contenteditable]:hover { background:#f6f6f2; } [contenteditable]:focus { background:#fffbe8; box-shadow:0 0 0 1px #e6d48a; }
+  .sub { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; margin-top:4px; color:#555; font-size:13px; }
+  .sub > span { white-space:nowrap; }
+  .flagbtn { color:#b07400; cursor:pointer; border-bottom:1px dotted #d6b26a; }
+  .warnline { font-size:12px; color:#8a5a00; background:#fbf3e0; border-radius:5px; padding:6px 9px; margin:8px 0; }
+  .def { color:#555; font-size:13px; margin:10px 0 4px; line-height:1.5; outline:none; border-radius:4px; padding:2px 3px; margin-left:-3px; max-width:760px; }
+  .primary { background:#2f5d8a; color:#fff; border:none; border-radius:6px; padding:9px 15px; font-size:13px; font-weight:600; }
+  .quiet { background:none; border:1px solid #d6d6d0; color:#555; border-radius:6px; padding:6px 11px; font-size:12px; }
+  .link { color:#2f5d8a; cursor:pointer; text-decoration:underline; text-decoration-color:#bcd; }
+  .ring { display:inline-flex; align-items:center; gap:5px; cursor:default; }
+
+  /* proposal */
+  .proposal { display:none; margin-top:14px; border:1px solid #c9d6e6; background:#f5f8fc; border-radius:8px; padding:14px 16px; }
+  .proposal.on { display:block; }
+  .ptable { width:100%; border-collapse:collapse; margin:10px 0; font-size:13px; }
+  .ptable td, .ptable th { text-align:left; vertical-align:top; padding:6px 8px; border-top:1px solid #dde5ef; }
+  .ptable th { font-size:11px; color:#777; font-weight:600; text-transform:uppercase; }
+  .ptable .cur { color:#666; }
+  .ptable .new { outline:none; background:#fff; border:1px solid #dde5ef; border-radius:4px; padding:4px 6px; }
+  ins { background:#d8f0dc; text-decoration:none; } del { background:#f6dada; }
+  .dis { display:none; margin:8px 0; } .dis.on { display:block; }
+  .mini { border:1px solid #dde5ef; background:#fff; border-radius:6px; padding:8px 10px; margin:6px 0; font-size:13px; display:flex; gap:10px; align-items:center; }
+  .mini .t { flex:1; }
+  .vcol { display:flex; flex-direction:column; align-items:flex-start; flex:none; }
+  .eyebrow { display:block; font-size:11px; color:#888; margin-bottom:2px; }
+  .results { display:none; margin-top:10px; } .results.on { display:block; }
+  .score { display:flex; gap:28px; align-items:baseline; margin:6px 0 10px; }
+  .score .big { font-size:26px; font-weight:650; }
+  .revs { display:none; position:absolute; right:0; top:28px; background:#fff; border:1px solid #ccc; border-radius:8px; padding:10px 12px; width:340px; z-index:30; box-shadow:0 6px 20px rgba(0,0,0,.12); font-size:12px; }
+  .revs.on { display:block; }
+  .revs div { padding:5px 0; border-bottom:1px solid #f0f0f0; }
+
+  /* deck */
+  .deckwrap { max-width:720px; margin:22px auto 0; }
+  .deckmeta { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
+  .card { border:1px solid #d8d8d2; border-radius:12px; padding:26px 28px 20px; box-shadow:0 3px 12px rgba(0,0,0,.06); background:#fff; transition: transform .28s ease, opacity .28s ease; min-height:250px; }
+  .card.out { transform: translateX(-120%) rotate(-6deg); opacity:0; }
+  .card.in { transform: translateX(40px); opacity:0; }
+  .card .text { font-size:19px; line-height:1.55; color:#111; max-height:250px; overflow-y:auto; padding-right:10px; }
+  .scrollhint { font-size:11px; color:#aaa; margin-top:4px; }
+  .ex .body { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .ex.open .body { display:block; }
+  .exbtn { font-size:11px; color:#2f5d8a; cursor:pointer; margin-top:2px; display:inline-block; }
+  .card .src { font-size:11px; color:#aaa; margin-bottom:10px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:14px; align-items:center; }
+  .chip { background:#f0f0ec; border-radius:12px; padding:3px 4px 3px 10px; font-size:12px; color:#444; }
+  .chip b { font-weight:400; color:#999; margin-left:4px; cursor:pointer; padding:0 5px; }
+  .addcode { font-size:12px; color:#777; border:1px dashed #ccc; border-radius:12px; padding:3px 10px; background:none; }
+  .verdicts { display:flex; gap:10px; margin-top:18px; align-items:center; }
+  .v { border:1.5px solid #bbb; border-radius:8px; padding:9px 22px; font-size:15px; background:#fff; color:#333; }
+  .v.yes.on { background:#2d6a3c; border-color:#2d6a3c; color:#fff; }
+  .v.edge.on { background:#a87400; border-color:#a87400; color:#fff; }
+  .v.no.on { background:#8a3030; border-color:#8a3030; color:#fff; }
+  .ic { border:1px solid #ddd; background:#fff; border-radius:8px; padding:8px 11px; font-size:15px; color:#888; }
+  .ic.on { color:#c99a00; border-color:#e6cf7a; }
+  .ic.fac.on { color:#fff; background:#666; border-color:#666; }
+  .jev { margin-left:auto; font-size:13px; color:#999; }
+  .jev b { color:#444; }
+  .nav { display:flex; justify-content:space-between; margin-top:12px; }
+  .navb { border:1px solid #ccc; background:#fff; border-radius:7px; padding:8px 16px; font-size:13px; }
+  .navb.next { background:#333; color:#fff; border-color:#333; }
+  .keys { text-align:center; color:#aaa; font-size:11px; margin-top:8px; }
+  .strip { margin-top:18px; border-top:1px solid #eee; padding-top:10px; }
+  .strip .row { display:flex; gap:10px; padding:5px 4px; font-size:12px; color:#555; cursor:pointer; border-radius:4px; }
+  .strip .row:hover { background:#f5f5f2; }
+  .pill { font-size:11px; border-radius:9px; padding:1px 8px; }
+  .p-yes { background:#e2f0e5; color:#2d6a3c; } .p-edge { background:#f6ead0; color:#7a5500; } .p-no { background:#f4dddd; color:#8a3030; }
+  .pause { text-align:center; padding-top:40px; }
+
+  /* getting started */
+  .gs { max-width:760px; margin:0 auto; padding:30px; }
+  .topic { display:flex; gap:14px; padding:10px 6px; border-bottom:1px solid #f0f0f0; align-items:flex-start; }
+  .topic .tn { font-weight:600; width:220px; flex:none; }
+  .topic .td { flex:1; color:#666; font-size:12px; line-height:1.45; }
+  .topic.gone .tn, .topic.gone .td { text-decoration:line-through; color:#bbb; }
+
+  /* tagged */
+  .checklist { margin:14px 0 4px; display:flex; flex-direction:column; gap:5px; font-size:13px; align-items:flex-start; }
+  .checklist span { white-space:nowrap; }
+  .checklist span.ok { color:#2d6a3c; }
+  .band { margin-top:20px; }
+  .band h4 { margin:0 0 6px; font-size:13px; color:#555; display:flex; gap:10px; align-items:center; }
+  .brow { display:flex; gap:12px; align-items:center; border:1px solid #eee; border-radius:8px; padding:9px 12px; margin:5px 0; }
+  .brow { flex-wrap:wrap; } .brow .t { flex:1; min-width:240px; font-size:14px; line-height:1.45; }
+  .mini { flex-wrap:wrap; } .mini .t { min-width:220px; }
+  .brow .s { color:#999; font-size:12px; width:34px; }
+  .sv { border:1px solid #ccc; border-radius:6px; padding:4px 10px; font-size:12px; background:#fff; }
+  .sv.star.on { color:#c99a00; border-color:#e6cf7a; } .sv.fac.on { background:#666; color:#fff; border-color:#666; }
+  .sv.yes.on { background:#2d6a3c; color:#fff; border-color:#2d6a3c; } .sv.edge.on { background:#a87400; color:#fff; border-color:#a87400; } .sv.no.on { background:#8a3030; color:#fff; border-color:#8a3030; }
+</style>
+</head>
+<body>
+
+<div class="tabs">
+  <button data-s="s1">1 · Getting started</button>
+  <button data-s="s2" class="on">2 · Reviewing a code</button>
+  <button data-s="s3">3 · Check for drift open</button>
+  <button data-s="s4">4 · Tagged code</button>
+  <span class="hint">Clickable wireframe · real code names, made-up highlights · nothing is saved</span>
+</div>
+
+<div class="frame">
+
+<!-- ============ 1 GETTING STARTED ============ -->
+<section class="screen" id="s1">
+  <div class="gs">
+    <h2 style="margin:0 0 4px">Start with the topics</h2>
+    <p class="q" style="font-size:13px;margin:0 0 18px">These are the high-level topics everyone starts from. Delete any that don't fit and add any you think are missing. Then run a sample so Jev can make its first calls.</p>
+    <div id="topics"></div>
+    <div style="display:flex;gap:8px;margin:14px 0 26px">
+      <input id="newtopic" placeholder="Add a topic…" style="flex:1;padding:8px 10px;border:1px solid #ccc;border-radius:6px;font-size:13px">
+      <button class="quiet" id="addtopic">+ Add topic</button>
+    </div>
+    <div style="display:flex;align-items:center;gap:14px">
+      <button class="primary" id="runsample">Run sample (200 highlights)</button>
+      <span class="q" id="topiccount"></span>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 2 + 3 REVIEWING ============ -->
+<section class="screen on" id="s2">
+  <aside class="side" id="side2"></aside>
+  <div class="main">
+    <div class="hdr" id="hdr">
+      <div class="top">
+        <div style="min-width:0">
+          <div class="name" contenteditable spellcheck="false">Human relationships</div>
+          <div class="sub">
+            <span><b style="color:#222">80%</b> agreement with Jev</span>
+            <span class="ring" data-tip="Bulk tagging unlocks with either:&#10;• 5 verdicts since version 4 — you have 3&#10;• 5 in a row agreeing with Jev — you have 2&#10;&#10;The in-a-row count restarted at #4471: you said No, Jev said Yes.">
+              <svg width="18" height="18" viewBox="0 0 36 36"><circle cx="18" cy="18" r="15" fill="none" stroke="#e4e4e0" stroke-width="5"/><circle cx="18" cy="18" r="15" fill="none" stroke="#3d7fd6" stroke-width="5" stroke-dasharray="56.5 94.2" transform="rotate(-90 18 18)"/></svg>
+              <span class="q">3 / 5</span>
+            </span>
+            <span style="position:relative"><span class="link" id="vlink">version 4</span>
+              <div class="revs" id="revs">
+                <b>Revisions of this code</b>
+                <div>v4 · Dec 3 · widened: added "everyday kindness"</div>
+                <div>v3 · Dec 1 · narrowed: excluded family ties (now Family life)</div>
+                <div>v2 · Nov 29 · threshold 0.55 → 0.50</div>
+                <div>v1 · Nov 27 · imported</div>
+                <div style="border:none;padding-top:8px"><span class="link">Open a version to see changed words</span> · <span class="q">Roll back…</span></div>
+              </div>
+            </span>
+            <span class="q">threshold <span contenteditable spellcheck="false">0.50</span></span>
+          </div>
+        </div>
+        <div style="text-align:right;flex:none">
+          <button class="primary" id="drift">Check for drift</button>
+          <div class="q" style="margin-top:5px"><span id="sesscount">0</span> judged this session</div>
+        </div>
+      </div>
+      <div class="def" contenteditable spellcheck="false">Use for how people meet, sustain or strain social ties, and experience connection, division, or isolation. This includes neighborly relations, everyday kindness, friendship and loneliness.</div>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button class="quiet">Find more for this code</button>
+        <button class="quiet">Rerun sample</button>
+      </div>
+
+      <!-- proposal, opens in the header -->
+      <div class="proposal" id="proposal">
+        <div style="display:flex;justify-content:space-between;align-items:baseline">
+          <div><b>Drift proposal: Widen</b> <span class="q">· drafted just now</span></div>
+          <span class="link" id="closeprop" style="font-size:12px">Close</span>
+        </div>
+        <div style="margin-top:6px;font-size:13px"><span class="link" id="distoggle">Based on 3 disagreements ▾</span></div>
+        <div class="dis" id="dis"></div>
+        <table class="ptable">
+          <tr><th style="width:70px">Accept</th><th style="width:90px">Part</th><th>Current</th><th>Proposed (click to edit)</th></tr>
+          <tr><td><input type="checkbox" checked></td><td>Definition</td>
+            <td class="cur">Use for how people meet, sustain or strain social ties, and experience connection, division, or isolation. This includes neighborly relations, everyday kindness, friendship and loneliness.</td>
+            <td><div class="new" contenteditable>Use for how people meet, sustain or strain social ties, and experience connection, division, or isolation. This includes neighborly relations, everyday kindness, friendship and loneliness<ins>, including brief mentions of losing touch or not knowing neighbors</ins>.</div></td></tr>
+          <tr><td><input type="checkbox" checked></td><td>Include rule <span class="q">(from 2 edge cases)</span></td>
+            <td class="cur">—</td>
+            <td><div class="new" contenteditable><ins>Include short statements about isolation even without context.</ins></div></td></tr>
+        </table>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="primary" id="test" style="padding:7px 13px">Test with Jev</button>
+          <button class="quiet">Accept selected</button>
+          <button class="quiet">Dismiss</button>
+        </div>
+        <div class="results" id="results">
+          <div class="score">
+            <div><div class="q">Current</div><div class="big" style="color:#888">72%</div></div>
+            <div><div class="q">Proposed</div><div class="big" style="color:#2d6a3c">88%</div></div>
+            <div class="q" data-tip="Kappa: agreement after removing what would match by chance. 0 = no better than chance, 1 = perfect. Above 0.6 is usually considered good.">kappa 0.41 → 0.74 ⓘ</div>
+          </div>
+          <div style="display:flex;gap:20px">
+            <div style="flex:1"><div class="q">Newly wrong (1)</div>
+              <div class="mini"><span class="t ex"><span class="body">“I don’t really know anyone on my street anymore. It used to be that I knew every house, who had the dog that got out, whose kid was learning to drive. Now the houses turn over every couple of years, a lot of them are rentals, and people pull straight into the garage and the door comes down. I’m not blaming anybody, I do the same thing half the time. But I noticed it when the power went out last winter, three days, and I realized I didn’t have a single phone number for anyone within a mile. That scared me more than the cold did. I’m seventy-one. If something happened, who would notice? So I started going to the coffee hour at the library, which I never would have done before, and it’s helped a little. But it’s not the same as being known where you live.”</span><span class="exbtn">more</span></span><span class="vcol"><span class="eyebrow">You said: Yes</span><span class="vgslot" data-k="o1"></span></span></div></div>
+            <div style="flex:1"><div class="q">Still wrong (1)</div>
+              <div class="mini"><span class="t ex"><span class="body">“The church picnic is where you see everybody.”</span><span class="exbtn">more</span></span><span class="vcol"><span class="eyebrow">You said: No</span><span class="vgslot" data-k="o2"></span></span></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="deckwrap">
+      <div class="deckmeta"><span class="q" id="left"></span><span class="q">Sample highlights</span></div>
+      <div id="cardslot"></div>
+      <div class="nav">
+        <button class="navb" id="back">← Back</button>
+        <button class="navb next" id="next">Next →</button>
+      </div>
+      <div class="keys">Y yes · E edge case · N no · S star · F facilitator · ← back · → next</div>
+      <div class="strip">
+        <div class="q link" id="striptoggle" style="text-decoration:none">▸ Judged (<span id="jcount">0</span>)</div>
+        <div id="strip" style="display:none"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 4 TAGGED ============ -->
+<section class="screen" id="s4">
+  <aside class="side" id="side4"></aside>
+  <div class="main">
+    <div class="hdr">
+      <div class="top">
+        <div style="min-width:0">
+          <div class="name" contenteditable spellcheck="false">Education</div>
+          <div class="sub">
+            <span><b style="color:#222">86%</b> agreement with Jev</span>
+            <span><b style="color:#222">412</b> / 4,847 highlights tagged</span>
+            <span class="flagbtn" id="corrflag">⚑ 2 corrections ▾</span>
+            <span class="link">version 3</span>
+            <span class="q">threshold <span contenteditable>0.50</span></span>
+          </div>
+        </div>
+        <div style="text-align:right;flex:none;display:flex;gap:8px;align-items:flex-start">
+          <button class="quiet" id="drift4" style="padding:8px 13px;font-size:13px">Check for drift</button>
+          <button class="primary" id="complete">Mark complete</button>
+        </div>
+      </div>
+      <div class="def" contenteditable spellcheck="false">Use for teaching and learning in schools, universities and informal settings, including mentoring, civic instruction, media literacy and research.</div>
+
+      <div class="dis" id="corr">
+        <div class="q" style="margin-bottom:4px">Highlights where your verdict now differs from Jev's tag, since the bulk run. Looking at them or dismissing them never forces a rerun.</div>
+        <div class="mini"><span class="t ex"><span class="body">“My daughter learned more from the YouTube videos than from her chemistry class, honestly. The teacher was good but there were thirty-four kids in that room.”</span><span class="exbtn">more</span></span><span class="vcol"><span class="eyebrow">You said: Yes · Jev 0.41, not tagged</span><span class="vgslot" data-k="c0"></span></span></div>
+        <div class="mini"><span class="t ex"><span class="body">“The library has a seed exchange now, you bring seeds and take seeds.”</span><span class="exbtn">more</span></span><span class="vcol"><span class="eyebrow">You said: No · Jev 0.71, tagged</span><span class="vgslot" data-k="c1"></span></span></div>
+        <div style="display:flex;gap:14px;align-items:center;margin-top:4px"><span class="link" id="dismissflag" style="font-size:12px">Dismiss flag</span><span class="q">Clears the flag; your verdicts stay.</span></div>
+      </div>
+
+      <div class="proposal" id="proposal4">
+        <div style="display:flex;justify-content:space-between;align-items:baseline">
+          <div><b>Drift proposal: Widen</b> <span class="q">· drafted just now · based on 2 corrections</span></div>
+          <span class="link" id="closeprop4" style="font-size:12px">Close</span>
+        </div>
+        <table class="ptable">
+          <tr><th style="width:70px">Accept</th><th style="width:90px">Part</th><th>Current</th><th>Proposed (click to edit)</th></tr>
+          <tr><td><input type="checkbox" checked></td><td>Definition</td>
+            <td class="cur">Use for teaching and learning in schools, universities and informal settings, including mentoring, civic instruction, media literacy and research.</td>
+            <td><div class="new" contenteditable>Use for teaching and learning in schools, universities and informal settings, including mentoring, civic instruction, media literacy and research<ins>, and learning from online videos or other media when the speaker frames it as education</ins>.</div></td></tr>
+        </table>
+        <div class="warnline">Accepting a new definition marks this code Out of date: you'll bulk tag it again. A threshold-only change does not.</div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="primary" id="test4" style="padding:7px 13px">Test with Jev</button>
+          <button class="quiet">Accept selected</button>
+          <button class="quiet">Dismiss</button>
+        </div>
+        <div class="results" id="results4">
+          <div class="score">
+            <div><div class="q">Current</div><div class="big" style="color:#888">86%</div></div>
+            <div><div class="q">Proposed</div><div class="big" style="color:#2d6a3c">90%</div></div>
+            <div class="q" data-tip="Kappa: agreement after removing what would match by chance. 0 = no better than chance, 1 = perfect. Above 0.6 is usually considered good.">kappa 0.69 → 0.78 ⓘ</div>
+          </div>
+          <div style="display:flex;gap:20px;flex-wrap:wrap">
+            <div style="flex:1;min-width:260px"><div class="q">Newly wrong (1)</div>
+              <div class="mini"><span class="t ex"><span class="body">“I watch the city council videos on my phone while I make dinner, that’s how I keep up with what’s going on downtown.”</span><span class="exbtn">more</span></span><span class="vcol"><span class="eyebrow">You said: No</span><span class="vgslot" data-k="o4a"></span></span></div></div>
+            <div style="flex:1;min-width:260px"><div class="q">Still wrong (1)</div>
+              <div class="mini"><span class="t ex"><span class="body">“The library has a seed exchange now, you bring seeds and take seeds.”</span><span class="exbtn">more</span></span><span class="vcol"><span class="eyebrow">You said: No</span><span class="vgslot" data-k="o4b"></span></span></div></div>
+          </div>
+        </div>
+      </div>
+      <div class="checklist" id="checklist"></div>
+    </div>
+    <div id="bands"></div>
+  </div>
+</section>
+
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+// ---------- tabs ----------
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+  const s = b.dataset.s;
+  document.querySelectorAll('.screen').forEach(x => x.classList.remove('on'));
+  (s === 's3' ? $('#s2') : $('#'+s)).classList.add('on');
+  $('#proposal').classList.toggle('on', s === 's3');
+});
+
+// ---------- shared verdict buttons: the same set as on the cards ----------
+const vs = {};
+function vg(k) {
+  const st = vs[k] || {}; const on = x => st.v === x ? 'on' : '';
+  return `<span class="vg" data-k="${k}" style="display:inline-flex;gap:5px;flex:none">
+    <button class="sv star ${st.star?'on':''}" onclick="vset('${k}','star')" data-tip="Best example: pins it for Jev and counts as Yes">${st.star?'★':'☆'}</button>
+    <button class="sv yes ${on('yes')}" onclick="vset('${k}','yes')">Yes</button>
+    <button class="sv edge ${on('edge')}" onclick="vset('${k}','edge')">Edge case</button>
+    <button class="sv no ${on('no')}" onclick="vset('${k}','no')">No</button>
+    <button class="sv fac ${st.fac?'on':''}" onclick="vset('${k}','fac')" data-tip="Facilitator turn: left out of every code">F</button></span>`;
+}
+function vset(k, x) {
+  const st = vs[k] = vs[k] || {};
+  if (x === 'star') { st.star = !st.star; if (st.star) st.v = 'yes'; }
+  else if (x === 'fac') st.fac = !st.fac;
+  else { st.v = st.v === x ? null : x; if (st.v !== 'yes') st.star = false; }
+  if (k[0] === 'b') renderBands();
+  else document.querySelectorAll(`.vg[data-k="${k}"]`).forEach(el => el.outerHTML = vg(k));
+}
+document.addEventListener('click', e => {
+  const hit = e.target.closest('.ex .exbtn, .ex .body'); if (!hit) return;
+  if (window.getSelection().toString()) return;
+  const ex = hit.closest('.ex'), b = ex.querySelector('.exbtn');
+  if (!ex.classList.contains('open') && b.style.display === 'none') return;
+  ex.classList.toggle('open'); b.textContent = ex.classList.contains('open') ? 'less' : 'more';
+});
+function fitEx() { document.querySelectorAll('.ex').forEach(ex => { const body = ex.querySelector('.body'), btn = ex.querySelector('.exbtn'); if (!ex.classList.contains('open')) { const cut = body.scrollHeight > body.clientHeight + 2; btn.style.display = cut ? '' : 'none'; body.style.cursor = cut ? 'pointer' : ''; } else body.style.cursor = 'pointer'; }); }
+new MutationObserver(() => requestAnimationFrame(fitEx)).observe(document.body, {childList:true, subtree:true, attributes:true, attributeFilter:['class']});
+// ---------- sidebar ----------
+const codes = [
+  ['Human relationships','rev',3,'80%'],['Civic life','ready',5,'93%'],['Education','tag',412,'86%'],['Health','out',298,'74%'],
+  ['Conversation','rev',2,'75%'],['Faith','rev',4,'83%'],['Youth','ready',5,'91%'],['Immigration','rev',1,'67%'],['Technology','rev',0,null],
+  ['Values','rev',1,'63%'],['Libraries','tag',133,'91%'],['Recreation','rev',2,'100%'],['Public history','rev',3,'80%'],
+  ['Built environment','rev',2,'71%'],['Environment and stewardship','rev',0,null],['Residential life','rev',4,'78%'],
+];
+const finished = [['Shared cultural life',5,388,'88%'],['Community assistance',0,256,'90%'],['Information media',0,341,'85%'],['Family life',0,402,'92%'],['Economy and labor',0,519,'87%'],['Disaster and emergency responses',0,97,'94%'],['Social and cultural identity',0,276,'84%']];
+const pillTip = {rev: n => `${n} of 5 toward unlocking bulk tagging`, ready: n => `Bulk tagging unlocked`, tag: n => `${n} highlights tagged`, out: n => `${n} highlights tagged before the definition changed`};
+const word = {rev:'Reviewing',ready:'Ready to bulk tag',tag:'Tagged',out:'Out of date: definition changed after the bulk run'};
+function side(el, sel) {
+  let h = `<div class="q">Topic codebook</div><div class="bar"><div style="width:${7/23*100}%"></div></div><div class="q">7 of 23 codes finished</div><div class="grp">In progress</div>`;
+  for (const [n,st,cnt,pct] of codes) h += `<div class="code ${n===sel?'sel':''}"><span class="dot d-${st}" data-tip="${word[st]}"></span><span class="n">${n}</span><span class="fslot"></span>${st==='rev'||st==='ready'
+      ? `<span class="segs s-${st}" data-tip="${pillTip[st](cnt)}">${[0,1,2,3,4].map(i=>`<i class="${i<cnt?'f':''}"></i>`).join('')}</span>`
+      : `<span class="tagpill p-${st}" data-tip="${pillTip[st](cnt)}">${cnt}</span>`}<span class="x" data-tip="Agreement with Jev">${pct||'—'}</span></div>`;
+  h += `<div class="grp" onclick="this.nextElementSibling.style.display=this.nextElementSibling.style.display==='none'?'block':'none'">▸ Finished (7)</div><div>`;
+  for (const [n,c,cnt,pct] of finished) h += `<div class="code"><span class="check" data-tip="Finished">✓</span><span class="n">${n}</span><span class="fslot">${c?`<span class="flag" data-tip="${c} corrections">⚑</span>`:''}</span><span class="tagpill p-fin" data-tip="${cnt} highlights tagged">${cnt}</span><span class="x" data-tip="Agreement with Jev">${pct}</span></div>`;
+  h += `</div><div class="q" style="padding:10px 8px 0">2 corrections waiting ▸</div>`;
+  el.innerHTML = h;
+}
+side($('#side2'),'Human relationships'); side($('#side4'),'Education');
+
+// ---------- getting started ----------
+const topicList = [
+  ['Civic life','How people govern, are represented and take part in public decisions.'],
+  ['Human relationships','How people meet, sustain or strain social ties.'],
+  ['Community assistance','How communities support people or contribute to shared resources.'],
+  ['Education','Teaching and learning in schools, universities and informal settings.'],
+  ['Information media','The sources, devices and systems people use to produce and evaluate information.'],
+  ['Conversation','How people start, conduct, or sustain direct dialogue.'],
+  ['Economy and labor','How people earn a living and how economic resources are exchanged.'],
+  ['Health','Physical or mental health, illness, injury, addiction, prevention and treatment.'],
+  ['Faith','Religious belief and practice in personal, congregational and public life.'],
+  ['Youth','Children, teenagers, young adults, and younger generations.'],
+];
+let topics = topicList.map(t => ({n:t[0], d:t[1], gone:false}));
+function renderTopics() {
+  $('#topics').innerHTML = topics.map((t,i) => `<div class="topic ${t.gone?'gone':''}"><span class="tn">${t.n}</span><span class="td">${t.d}</span><button class="quiet" onclick="topics[${i}].gone=!topics[${i}].gone;renderTopics()">${t.gone?'Undo':'Delete'}</button></div>`).join('') + `<div class="q" style="padding:8px 6px">… 13 more topics</div>`;
+  $('#topiccount').textContent = `${topics.filter(t=>!t.gone).length + 13} topics`;
+}
+$('#addtopic').onclick = () => { const v = $('#newtopic').value.trim(); if (!v) return; topics.push({n:v, d:'New topic: add a definition', gone:false}); $('#newtopic').value=''; renderTopics(); };
+$('#runsample').onclick = () => { $('#runsample').textContent = 'Running sample… 38 of 200'; };
+renderTopics();
+
+// ---------- deck ----------
+const texts = [
+  ['“When my neighbor’s husband passed, we all just started bringing food over, nobody organized it. I remember standing in her kitchen with three casseroles already on the counter and thinking, this is why I stayed on this street. Thirty years ago when we moved in, we didn’t know a soul. My husband was working nights and I had two babies, and it was the woman across the road who knocked on my door with a pound cake and said, you look like you haven’t slept in a month. She was right. And after that she’d take the kids for an hour on Tuesdays so I could just sit. So when it was her turn, when her husband got sick and then passed, it wasn’t a question. People just showed up. Somebody mowed her lawn the whole summer and she never found out who. I don’t know if that happens anymore with the younger families, they’re busy, everybody’s busy, but I like to think it does in its own way. Maybe it’s a group text now instead of a casserole. I don’t know. But you have to have somebody, you know? You can’t do all of it by yourself.”','found',0.82,['Community assistance']],
+  ['“I don’t really know anyone on my street anymore. It used to be that I knew every house, who had the dog that got out, whose kid was learning to drive. Now the houses turn over every couple of years, a lot of them are rentals, and people pull straight into the garage and the door comes down. I’m not blaming anybody, I do the same thing half the time. But I noticed it when the power went out last winter, three days, and I realized I didn’t have a single phone number for anyone within a mile. That scared me more than the cold did. I’m seventy-one. If something happened, who would notice? So I started going to the coffee hour at the library, which I never would have done before, and it’s helped a little. But it’s not the same as being known where you live.”','random',0.38,[]],
+  ['“The church picnic is where you see everybody once a year.”','found',0.71,['Faith']],
+  ['“My sister and I stopped talking after the election, and the whole family took sides.”','random',0.64,['Family life','Civic life']],
+  ['“We have a group chat but nobody actually talks in it.”','found',0.55,['Technology']],
+  ['“Moving here was lonely until I joined the community garden.”','found',0.77,['Environment and stewardship']],
+  ['“The bus is late every day, it’s ridiculous.”','random',0.08,['Built environment']],
+  ['“People wave at you here. That was a shock coming from the city.”','found',0.69,['Residential life']],
+  ['“My grandson teaches me how to video call.”','random',0.47,['Technology','Family life']],
+  ['“You can disagree with someone and still help them move a couch.”','found',0.73,['Values']],
+  ['“Kids don’t play outside together like we used to.”','random',0.41,['Youth','Recreation']],
+  ['“I met my best friend at the library story hour, our kids were two.”','found',0.84,['Libraries']],
+];
+let deck = Array.from({length:24}, (_,i) => { const t = texts[i % texts.length]; return {id:4400+i*13, text:t[0], src:t[1], jev:t[2], codes:[...t[3]], v:null, star:false, fac:false}; });
+let order = deck.map((_,i)=>i), pos = 0, advanced = 0, pausing = false, session = 0;
+const judged = () => deck.filter(c => c.v);
+
+function renderCard(anim) {
+  const left = deck.filter(c => !c.v).length;
+  $('#left').textContent = left ? `${left} of ${deck.length} left` : `All ${deck.length} judged`;
+  $('#jcount').textContent = judged().length;
+  $('#sesscount').textContent = session;
+  if (pausing) {
+    $('#cardslot').innerHTML = `<div class="card pause"><div class="text" style="font-size:17px">You've judged 10 more highlights.</div><p class="q" style="font-size:13px">A good moment to see whether Jev's reading of this code has drifted from yours.</p><div style="display:flex;gap:10px;justify-content:center;margin-top:18px"><button class="primary" onclick="openDrift()">Check for drift</button><button class="quiet" onclick="pausing=false;renderCard()">Keep going</button></div></div>`;
+    return;
+  }
+  if (!left && pos >= order.length) {
+    $('#cardslot').innerHTML = `<div class="card pause"><div class="text" style="font-size:17px">All ${deck.length} sample highlights judged.</div><div style="display:flex;gap:10px;justify-content:center;margin-top:18px"><button class="primary" onclick="openDrift()">Check for drift</button><button class="quiet">Find more for this code</button></div></div>`;
+    return;
+  }
+  const c = deck[order[pos]];
+  const on = (k) => c.v === k ? 'on' : '';
+  $('#cardslot').innerHTML = `<div class="card ${anim||''}" id="card">
+    <div class="src">#${c.id}</div>
+    <div class="text" id="cardtext">${c.text}</div><div class="scrollhint" id="scrollhint"></div>
+    <div class="chips">${c.codes.map((k,i)=>`<span class="chip">${k}<b onclick="removeCode(${i})" title="Remove this code">×</b></span>`).join('')}${picking
+      ? `<select id="codepick" class="addcode" style="border-style:solid" onchange="pickCode(this.value)" onblur="pickCode('')"><option value="">Choose a code…</option>${allCodes.filter(k => k !== 'Human relationships' && !c.codes.includes(k)).map(k => `<option>${k}</option>`).join('')}</select>`
+      : `<button class="addcode" onclick="addCode()">+ add code</button>`}</div>
+    <div class="verdicts">
+      <button class="ic ${c.star?'on':''}" onclick="star()" data-tip="Best example: pins it for Jev and counts as Yes">${c.star?'★':'☆'}</button>
+      <button class="v yes ${on('yes')}" onclick="verdict('yes')">Yes</button>
+      <button class="v edge ${on('edge')}" onclick="verdict('edge')">Edge case</button>
+      <button class="v no ${on('no')}" onclick="verdict('no')">No</button>
+      <button class="ic fac ${c.fac?'on':''}" onclick="fac()" data-tip="Facilitator turn: left out of every code">F</button>
+      <span class="jev">${c.v ? `Jev said <b>${c.jev.toFixed(2)}</b> · ${c.jev >= .5 ? 'tagged' : 'not tagged'}` : 'Jev’s score shows after your verdict'}</span>
+    </div></div>`;
+  const ct = $('#cardtext'); if (ct && ct.scrollHeight > ct.clientHeight + 2) $('#scrollhint').textContent = 'Scroll for the rest of this highlight ↓';
+  if (anim === 'in') requestAnimationFrame(() => requestAnimationFrame(() => $('#card').classList.remove('in')));
+  renderStrip();
+}
+function cur() { return deck[order[pos]]; }
+function verdict(k) { const c = cur(); if (!c.v) session++; c.v = c.v === k ? null : k; if (c.v !== 'yes') c.star = false; renderCard(); }
+function star() { const c = cur(); c.star = !c.star; if (c.star) { if (!c.v) session++; c.v = 'yes'; } renderCard(); }
+function fac() { cur().fac = !cur().fac; renderCard(); }
+function removeCode(i) { cur().codes.splice(i,1); renderCard(); }
+const allCodes = [...codes.map(c => c[0]), ...finished.map(f => f[0])].sort();
+let picking = false;
+function addCode() { picking = true; renderCard(); const s = $('#codepick'); s.focus(); if (s.showPicker) { try { s.showPicker(); } catch (e) {} } }
+function pickCode(k) { picking = false; if (k) cur().codes.push(k); renderCard(); }
+function next() {
+  if (pausing || pos >= order.length) return;
+  const c = cur();
+  if (!c.v) { order.push(order[pos]); } // skipped: back of the deck
+  const el = $('#card'); if (el) el.classList.add('out');
+  setTimeout(() => {
+    pos++; if (c.v) advanced++;
+    while (pos < order.length && deck[order[pos]].v && order.indexOf(order[pos]) !== pos) pos++;
+    if (c.v && advanced % 10 === 0) pausing = true;
+    renderCard('in');
+  }, 260);
+}
+function back() { if (pausing) { pausing = false; } if (pos > 0) pos--; renderCard('in'); }
+function bringBack(idx) { pausing = false; order.splice(pos, 0, idx); renderCard('in'); }
+function renderStrip() {
+  const pillw = {yes:'Yes', edge:'Edge case', no:'No'};
+  $('#strip').innerHTML = deck.map((c,i)=>c.v?`<div class="row" onclick="bringBack(${i})"><span class="pill p-${c.v}">${pillw[c.v]}${c.star?' ★':''}</span><span>${c.text.slice(1,70)}…</span></div>`:'').join('') || '<div class="q" style="padding:4px">Nothing judged yet.</div>';
+}
+$('#next').onclick = next; $('#back').onclick = back;
+$('#striptoggle').onclick = () => { const s = $('#strip'); const open = s.style.display === 'none'; s.style.display = open ? 'block' : 'none'; $('#striptoggle').firstChild.textContent = open ? '▾ Judged (' : '▸ Judged ('; };
+document.addEventListener('keydown', e => {
+  if (e.target.isContentEditable || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (!$('#s2').classList.contains('on')) return;
+  const k = e.key.toLowerCase();
+  if (k === 'arrowright') next(); else if (k === 'arrowleft') back();
+  else if (pausing || pos >= order.length) return;
+  else if (k === 'y') verdict('yes'); else if (k === 'e') verdict('edge'); else if (k === 'n') verdict('no');
+  else if (k === 's') star(); else if (k === 'f') fac();
+});
+
+// ---------- drift ----------
+function openDrift() { pausing = false; session = 0; $('#proposal').classList.add('on'); renderCard(); window.scrollTo({top:0, behavior:'smooth'}); }
+$('#drift').onclick = openDrift;
+$('#closeprop').onclick = () => $('#proposal').classList.remove('on');
+$('#distoggle').onclick = () => $('#dis').classList.toggle('on');
+$('#dis').innerHTML = [
+  ['“I don’t really know anyone on my street anymore.”','You said: Edge case · Jev 0.38'],
+  ['“We have a group chat but nobody actually talks in it.”','You said: Yes · Jev 0.44'],
+  ['“Kids don’t play outside together like we used to.”','You said: Yes · Jev 0.41'],
+].map(([t,m],i) => `<div class="mini"><span class="t ex"><span class="body">${t}</span><span class="exbtn">more</span></span><span class="vcol"><span class="eyebrow">${m}</span>${vg('d'+i)}</span></div>`).join('');
+$('#test').onclick = () => { $('#test').textContent = 'Testing with Jev…'; setTimeout(() => { $('#test').textContent = 'Test again'; $('#results').classList.add('on'); }, 900); };
+$('#vlink').onclick = (e) => { e.stopPropagation(); $('#revs').classList.toggle('on'); };
+document.addEventListener('click', e => { if (!e.target.closest('#revs')) $('#revs').classList.remove('on'); });
+
+document.querySelectorAll('.vgslot').forEach(el => el.outerHTML = vg(el.dataset.k));
+renderCard();
+
+// ---------- tagged ----------
+const bandTexts = [
+  'Our school board meetings are packed now. Three years ago you could walk in, there’d be maybe six of us and the reporter from the paper, and now you have to get there forty minutes early to get a seat. Some of it is good, people paying attention to what their kids are learning, asking about the reading curriculum, asking why the counselors have four hundred kids each. Some of it is people who saw something online and came to yell, and they don’t have kids in the district at all. I sat next to a man last month who teaches at the high school and he said he’s never been more tired, not from the teaching, from the explaining. I think there’s a real hunger to be part of it, I just wish we had a better way to talk to each other once we’re in the room.', 'She taught me to read the newspaper critically.', 'The after-school program saved my kid.',
+  'College was the first time I met someone from another country.', 'Learning English at the library at night.', 'My teacher wrote me a letter when I graduated.',
+  'We need more trade programs, not just college.', 'Homeschooling co-op on Tuesdays.', 'He mentors kids at the boys club.',
+  'They cut the art teacher.', 'I read every night.', 'Training at work was useless.',
+];
+const bands = [['0.95',0.96],['0.85',0.86],['0.75',0.76],['0.65',0.66],['0.55',0.56],['Below threshold',0.44]];
+const bandShut = {}, BELOW = 5;
+function renderBands() {
+  let h = '';
+  bands.forEach(([label,base],bi) => {
+    const n = [0,1,2,3,4].filter(j => vs['b'+bi+'-'+j]?.v).length, done = n > 0, shut = done && bandShut[bi];
+    h += `<div class="band"><h4 ${done?`onclick="bandShut[${bi}]=!bandShut[${bi}];renderBands()" style="cursor:pointer"`:''}>${done?'<span style="color:#2d6a3c">✓</span>':'<span class="q">○</span>'} ${label}${bi===BELOW?' <span class="q">· anything that should be tagged?</span>':''}${done?` <button class="caret ${shut?'shut':''}" aria-label="${shut?'Show':'Hide'} this band"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M2.5 4.5 L7 9.5 L11.5 4.5 Z" fill="currentColor"/></svg></button>`:''}</h4>`;
+    if (!shut) for (let j=0;j<5;j++) {
+      const t = bandTexts[(bi*5+j) % bandTexts.length], key = bi+'-'+j;
+      h += `<div class="brow"><span class="s">${(base - j*0.008).toFixed(2)}</span><span class="t ex"><span class="body">“${t}”</span><span class="exbtn">more</span></span>
+        ${vg('b'+key)}</div>`;
+    }
+    h += `</div>`;
+  });
+  $('#bands').innerHTML = h;
+  const bandsDone = [0,1,2,3,4].every(bi => [0,1,2,3,4].some(j => vs['b'+bi+'-'+j]?.v));
+  const belowDone = [0,1,2,3,4].some(j => vs['b'+BELOW+'-'+j]?.v);
+  const mark = (ok, text) => `<span class="${ok?'ok':''}">${ok?'☑':'☐'} ${text}</span>`;
+  $('#checklist').innerHTML = mark(bandsDone, 'Judge at least 1 highlight in each score band') + mark(belowDone, 'Judge at least 1 highlight below the threshold') + mark(completed, 'Mark complete');
+}
+let completed = false;
+$('#complete').onclick = () => { completed = !completed; $('#complete').textContent = completed ? 'Finished ✓ · Reopen' : 'Mark complete'; renderBands(); };
+$('#corrflag').onclick = () => { const on = $('#corr').classList.toggle('on'); $('#corrflag').textContent = '⚑ 2 corrections ' + (on ? '▴' : '▾'); };
+$('#dismissflag').onclick = () => { $('#corr').classList.remove('on'); $('#corrflag').outerHTML = '<span class="q">no corrections</span>'; };
+$('#drift4').onclick = () => { $('#proposal4').classList.add('on'); };
+$('#closeprop4').onclick = () => $('#proposal4').classList.remove('on');
+$('#test4').onclick = () => { $('#test4').textContent = 'Testing with Jev…'; setTimeout(() => { $('#test4').textContent = 'Test again'; $('#results4').classList.add('on'); }, 900); };
+renderBands();
+</script>
+</body>
+</html>

@@ -1,22 +1,20 @@
 import type {
   AcceptProposalRequest,
-  Agreement,
+  AllCorrections,
   BulkHighlightsPage,
   BulkOverview,
   BulkState,
   CodeCompletion,
   CodeEdit,
   CodeOut,
-  CodeRevision,
+  CodeVersion,
   Codebook,
-  CodebookVersion,
   DriftResult,
   DriftSpend,
   EmbedResult,
   EmbeddingStatus,
   FamilyNote,
-  HighlightReviewStatus,
-  HighlightStatusResult,
+  HighlightHistory,
   ImportResult,
   JudgmentRequest,
   NewCode,
@@ -29,7 +27,6 @@ import type {
   RunStatus,
   ScoreStarted,
   SpotCheck,
-  VersionChange,
 } from "./types";
 
 // Fixed: the backend's CORS allows only http://localhost:5176, and there is no Vite proxy.
@@ -83,17 +80,13 @@ export const api = {
   },
   currentCodebook: () => request<Codebook>("/codebooks/current"),
   addCode: (body: NewCode) => request<CodeOut>("/codes", { method: "POST", body: JSON.stringify(body) }),
-  versions: () => request<CodebookVersion[]>("/codebook_versions"),
-  saveVersion: (name: string) =>
-    request<CodebookVersion>("/codebook_versions", { method: "POST", body: JSON.stringify({ name }) }),
-  versionDiff: (id: number) => request<VersionChange[]>(`/codebook_versions/${id}/diff`),
-  restoreVersion: (id: number) =>
-    request<{ saved_version_id: number; changed_codes: number }>(`/codebook_versions/${id}/restore`, {
-      method: "POST",
-    }),
   editCode: (id: number, changes: CodeEdit) =>
     request<CodeOut>(`/codes/${id}`, { method: "PATCH", body: JSON.stringify(changes) }),
-  codeRevisions: (id: number) => request<CodeRevision[]>(`/codes/${id}/revisions`),
+  /** The code's versions, oldest first. */
+  codeVersions: (id: number) => request<CodeVersion[]>(`/codes/${id}/versions`),
+  /** The researcher's own verdicts on a highlight for the code, oldest first. */
+  highlightHistory: (codeId: number, highlightId: number) =>
+    request<HighlightHistory>(`/codes/${codeId}/highlights/${highlightId}/history`),
   familyNote: (id: number) => request<FamilyNote>(`/codes/${id}/note`),
   /** `baseUpdatedAt` is the `updated_at` the text was based on; a newer note gives a 409. */
   saveFamilyNote: (id: number, text: string, baseUpdatedAt: string | null) =>
@@ -105,11 +98,19 @@ export const api = {
   embeddingStatus: () => request<EmbeddingStatus>("/embeddings/status"),
   embed: () => request<EmbedResult>("/embeddings", { method: "POST", body: JSON.stringify({ confirm: true }) }),
 
-  startRun: (codeId?: number, rescoreSample = false) =>
+  /** No code: an all-codes sample run. With a code: find more; `rescoreSample` reruns the code's
+   * current sample; `sample` draws a fresh one-code sample. */
+  startRun: (codeId?: number, rescoreSample = false, sample = false) =>
     request<RunStarted>("/runs", {
       method: "POST",
       body: JSON.stringify(
-        codeId === undefined ? {} : rescoreSample ? { code_id: codeId, rescore_sample: true } : { code_id: codeId }
+        codeId === undefined
+          ? {}
+          : rescoreSample
+            ? { code_id: codeId, rescore_sample: true }
+            : sample
+              ? { code_id: codeId, sample: true }
+              : { code_id: codeId }
       ),
     }),
   latestRun: () => request<RunStatus>("/runs/latest"),
@@ -130,6 +131,8 @@ export const api = {
     request<BulkHighlightsPage>(`/codes/${codeId}/bulk/highlights?page=${page}`),
   /** The code's corrections as review rows, newest verdict first. */
   bulkCorrections: (codeId: number) => request<{ rows: Row[] }>(`/codes/${codeId}/bulk/corrections`),
+  /** Corrections of every complete code that has any, grouped by code. */
+  allCorrections: () => request<AllCorrections>("/bulk/corrections"),
   spotCheck: (codeId: number) => request<SpotCheck>(`/codes/${codeId}/bulk/spot_check`),
   /** Leave `spotCheckIds` empty when no spot-check was done. */
   markComplete: (codeId: number, note: string | null, spotCheckIds: number[]) =>
@@ -141,7 +144,6 @@ export const api = {
   dismissFlag: (codeId: number) => request<CodeCompletion>(`/codes/${codeId}/flag/dismiss`, { method: "POST" }),
 
   review: (codeId: number) => request<ReviewData>(`/codes/${codeId}/review`),
-  agreement: (codeId: number) => request<Agreement>(`/codes/${codeId}/agreement`),
   judge: (body: JudgmentRequest) =>
     request<{ written: number }>("/judgments", { method: "POST", body: JSON.stringify(body) }),
   /** Starring also accepts the highlight for the code; unstarring keeps the accept. */
@@ -154,11 +156,6 @@ export const api = {
     request<{ changed: number; facilitator: boolean }>("/facilitator", {
       method: "POST",
       body: JSON.stringify({ highlight_ids: highlightIds, facilitator }),
-    }),
-  setHighlightStatus: (highlightIds: number[], status: HighlightReviewStatus) =>
-    request<HighlightStatusResult>("/highlight_status", {
-      method: "POST",
-      body: JSON.stringify({ highlight_ids: highlightIds, status }),
     }),
 
   /** Drafts a drift proposal (a paid OpenAI call, capped per day), or returns the open one. */
@@ -174,6 +171,8 @@ export const api = {
   proposal: (id: number) => request<Proposal>(`/proposals/${id}`),
   /** After "Test with Jev": the judged highlights still wrong and newly wrong. */
   proposalOutliers: (id: number) => request<ProposalOutliers>(`/proposals/${id}/outliers`),
+  /** The proposal's disagreements as review rows with the current verdict, in the proposal's order. */
+  proposalDisagreements: (id: number) => request<{ rows: Row[] }>(`/proposals/${id}/disagreements`),
   acceptProposal: (id: number, body: AcceptProposalRequest) =>
     request<Proposal>(`/proposals/${id}/accept`, { method: "POST", body: JSON.stringify(body) }),
   dismissProposal: (id: number) => request<Proposal>(`/proposals/${id}/dismiss`, { method: "POST" }),

@@ -53,6 +53,7 @@ class JevConfig(BaseModel):
     backoff_start_seconds: float
     state_note: str
     max_starred_examples: int = 5
+    max_edge_examples: int = 3
 
 
 class EmbeddingConfig(BaseModel):
@@ -60,6 +61,7 @@ class EmbeddingConfig(BaseModel):
     dir: str
     batch_size: int
     usd_per_million_tokens: float
+    reembed_timeout_seconds: float = 20
 
     @property
     def dir_abspath(self) -> Path:
@@ -107,9 +109,10 @@ class BulkConfig(BaseModel):
     judgments_after_refinement: int
     clean_streak: int
     agreement_warn_below: float
-    spot_check_above: int
-    spot_check_below: int
-    spot_check_band: float
+    spot_check_bands: list[float] = [0.95, 0.85, 0.75, 0.65, 0.55]
+    spot_check_per_band: int = 5
+    spot_check_band_halfwidth: float = 0.05
+    spot_check_below_threshold: int = 5
     correction_warn_at: int
     page_size: int
 

@@ -151,6 +151,14 @@ def test_export_includes_revisions_and_agreement(db, db_c, codes, highlights):
     assert set(out["x_tagging"]["codes"]) == {str(c) for c in codes.values()}
 
 
+def test_export_lists_edge_cases(db, db_c, codes, highlights):
+    a, h = codes["A"], highlights[0][0]
+    judgments.judge(db, a, [h], True, db_c, edge_case=True)
+    x = build_export(db, db_c)["x_tagging"]["codes"]
+    assert x[str(a)]["edge_case_highlight_ids"] == [h]
+    assert x[str(codes["P"])]["edge_case_highlight_ids"] == []
+
+
 def test_export_is_json_serialisable(db, db_c, codes, highlights):
     judgments.judge(db, codes["A"], [highlights[0][0]], True, db_c)
     out = build_export(db, db_c)

@@ -21,12 +21,20 @@ def start(body: RunRequest | None = None) -> dict:
         raise HTTPException(status_code=400, detail="A bulk run needs a code_id.")
     if body and body.bulk and body.rescore_sample:
         raise HTTPException(status_code=400, detail="Choose a bulk run or a sample rerun, not both.")
+    if body and body.sample and body.code_id is None:
+        raise HTTPException(
+            status_code=400, detail="A one-code sample run needs a code_id; post {} for an all-codes sample."
+        )
+    if body and body.sample and (body.bulk or body.rescore_sample):
+        raise HTTPException(status_code=400, detail="Choose a sample run, a bulk run or a sample rerun, not more.")
     try:
         if body and body.bulk:
             run_id = search_run.start_bulk(body.code_id)
         else:
             run_id = search_run.start_run(
-                body.code_id if body else None, rescore_sample=bool(body and body.rescore_sample)
+                body.code_id if body else None,
+                rescore_sample=bool(body and body.rescore_sample),
+                fresh_sample=bool(body and body.sample),
             )
     except search_run.ScopeCodeNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

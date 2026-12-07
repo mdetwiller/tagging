@@ -159,3 +159,55 @@ def test_code_query_text_clips_exemplars():
     assert text.startswith("Belonging. Feeling part of a group.")
     assert text.count("w79") == 3
     assert "w80" not in text
+
+
+def test_embed_codes_refreshes_one_query(emb_dir, codebook_id, sessions):
+    db_c, db_t = sessions
+    embeddings.embed_all(db_c, db_t, FakeClient())
+    code_ids, before = embeddings._load(embeddings.CODES)
+    before = before.copy()
+    highlights_before = embeddings._load(embeddings.HIGHLIGHTS)[1].copy()
+    code = db_t.get(Code, code_ids[0])
+    code.definition = "A brand new definition."
+    code.query_stale = True
+    db_t.commit()
+
+    fake = FakeClient()
+    tokens = embeddings.embed_codes(db_t, fake, [code.id])
+
+    expected = embeddings._code_texts(db_t, [code])
+    assert fake.calls == [expected]
+    assert tokens == sum(len(t) // 4 for t in expected) and tokens > 0
+    ids_after, after = embeddings._load(embeddings.CODES)
+    assert ids_after == code_ids
+    assert not np.allclose(after[0], before[0])
+    assert np.allclose(after[1:], before[1:])
+    assert np.array_equal(embeddings._load(embeddings.HIGHLIGHTS)[1], highlights_before)
+    db_t.expire_all()
+    assert db_t.get(Code, code.id).query_stale is False
+
+
+def test_embed_codes_before_first_full_embed(emb_dir, codebook_id, sessions):
+    """Code vectors are stored apart from the highlight matrix, so one code's query can be
+    embedded before any highlight is."""
+    _, db_t = sessions
+    code = db_t.scalars(select(Code).where(Code.codebook_id == codebook_id).order_by(Code.id)).first()
+    assert embeddings.embed_codes(db_t, FakeClient(), [code.id]) > 0
+    assert embeddings._load(embeddings.CODES)[0] == [code.id]
+    assert not (emb_dir / "highlights.npy").exists()
+    db_t.expire_all()
+    assert db_t.get(Code, code.id).query_stale is False
+    assert code.id not in embeddings.stale_code_ids(db_t)
+
+
+def test_embed_codes_with_no_codes_makes_no_call(emb_dir):
+    fake = FakeClient()
+    with TaggingSession() as db_t:
+        assert embeddings.embed_codes(db_t, fake, []) == 0
+        assert embeddings.embed_codes(db_t, fake, [10_000_000]) == 0
+    assert fake.calls == []
+
+
+def test_live_client_is_refused_in_tests():
+    with pytest.raises(RuntimeError):
+        embeddings.OpenAIEmbeddingClient()

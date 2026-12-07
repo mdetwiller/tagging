@@ -11,7 +11,7 @@ from ..models import Code, CodeExemplar, Codebook, Coding
 from ..schemas import CodeEdit, FamilyNoteRequest, NewCode, NewVersion
 from ..services.codebook_edit import CodeEditError, CodeNotFound, edit_code, list_revisions
 from ..services.codebook_import import CodebookFormatError, import_reconciled
-from ..services import versions
+from ..services import code_versions, embeddings, versions
 from ..services.export import _iso
 from ..services.family_notes import NotAFamily, NoteConflict, NoteCodeNotFound, current_notes, get_note, save_note
 
@@ -103,12 +103,16 @@ def current_codebook(db: Session = Depends(get_tagging_db)) -> dict:
 
 @codes_router.patch("/{code_id}")
 def patch_code(code_id: int, changes: CodeEdit, db: Session = Depends(get_tagging_db)) -> dict:
+    existing = db.get(Code, code_id)
+    query_before = (existing.name, existing.definition) if existing is not None else None
     try:
         code = edit_code(db, code_id, changes)
     except CodeNotFound as exc:
         raise HTTPException(status_code=404, detail=f"Code {code_id} not found.") from exc
     except CodeEditError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if (code.name, code.definition) != query_before:
+        embeddings.reembed_after_change(db, [code.id])
     children = list(
         db.scalars(
             select(Code)
@@ -145,6 +149,22 @@ def code_revisions(code_id: int, db: Session = Depends(get_tagging_db)) -> list[
         }
         for r in revisions
     ]
+
+
+@codes_router.get("/{code_id}/versions")
+def code_version_list(code_id: int, db: Session = Depends(get_tagging_db)) -> list[dict]:
+    try:
+        return code_versions.list_versions(db, code_id)
+    except CodeNotFound as exc:
+        raise HTTPException(status_code=404, detail=f"Code {code_id} not found.") from exc
+
+
+@codes_router.get("/{code_id}/highlights/{highlight_id}/history")
+def highlight_history(code_id: int, highlight_id: int, db: Session = Depends(get_tagging_db)) -> dict:
+    try:
+        return {"verdicts": code_versions.history(db, code_id, highlight_id)}
+    except CodeNotFound as exc:
+        raise HTTPException(status_code=404, detail=f"Code {code_id} not found.") from exc
 
 
 def _serialize_note(code_id: int, note) -> dict:
@@ -192,6 +212,7 @@ def add_code(body: NewCode, db: Session = Depends(get_tagging_db)) -> dict:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except CodeEditError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    embeddings.reembed_after_change(db, [code.id])
     return _serialize_code(code, {}, [], set())
 
 
@@ -241,6 +262,12 @@ def version_diff(version_id: int, db: Session = Depends(get_tagging_db)) -> list
 @versions_router.post("/{version_id}/restore")
 def restore_version(version_id: int, db: Session = Depends(get_tagging_db)) -> dict:
     try:
-        return versions.restore(db, version_id)
+        changed = versions.diff(db, version_id)
+        out = versions.restore(db, version_id)
     except (versions.NoCodebook, versions.VersionNotFound, versions.VersionConflict) as exc:
         raise _version_errors(exc) from exc
+    embeddings.reembed_after_change(
+        db,
+        [e["code_id"] for e in changed if any(c["field"] in ("name", "definition") for c in e["changes"])],
+    )
+    return out

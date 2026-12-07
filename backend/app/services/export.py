@@ -194,6 +194,8 @@ def build_export(db_t: Session, db_c: Session) -> dict:
                     "proposals": proposals[c.id],
                     # Highlights the researcher starred as good examples; Jev always sees them.
                     "starred_highlight_ids": marks.starred_ids(db_t, c.id),
+                    # Highlights judged a yes but a weak fit (Edge case); they count as yes everywhere.
+                    "edge_case_highlight_ids": marks.edge_case_ids(db_t, c.id),
                     "bulk": _bulk_block(db_t, c.id, newest_bulk.get(c.id)),
                     "completed": completed.get(c.id),
                     "review_counts": counts[c.id],

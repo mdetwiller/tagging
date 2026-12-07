@@ -218,6 +218,34 @@ def test_instructions_include_human_examples(codes, sessions, highlight_ids, con
     assert first_words(texts[highlight_ids[12]]) not in instructions
 
 
+def test_code_instructions_sends_edge_cases_once(codes, sessions, highlight_ids):
+    a = codes["A"]
+    db_c, db_t = sessions
+    accepted_hid = highlight_ids[20]
+    edge_hids = highlight_ids[21:26]
+    judgments.judge(db_t, a, [accepted_hid], True, db_c=db_c)
+    for hid in edge_hids:  # oldest first
+        judgments.judge(db_t, a, [hid], True, db_c=db_c, edge_case=True)
+    texts = {h.id: h.text for h in db_c.scalars(select(Highlight).where(Highlight.id.in_(highlight_ids[20:26])))}
+    first_words = lambda t: " ".join(t.split()[:10])  # noqa: E731
+    instructions = search_run.code_instructions(db_t, db_t.get(Code, a), texts)
+    fits, boundary = instructions.split("Borderline examples that still fit:")
+    assert first_words(texts[accepted_hid]) in fits
+    for hid in edge_hids[:2]:
+        assert first_words(texts[hid]) not in instructions
+    for hid in edge_hids[2:]:
+        assert first_words(texts[hid]) in boundary
+        assert first_words(texts[hid]) not in fits
+    # A facilitator turn is not a boundary example.
+    judgments.set_facilitator(db_t, [edge_hids[-1]], True)
+    try:
+        instructions = search_run.code_instructions(db_t, db_t.get(Code, a), texts)
+        assert first_words(texts[edge_hids[-1]]) not in instructions
+    finally:
+        # Facilitator marks are global; other tests' pools count every highlight.
+        judgments.set_facilitator(db_t, [edge_hids[-1]], False)
+
+
 def test_missing_answer_no_null_row(codes, sessions, highlight_ids, concurrency):
     a, b = codes["A"], codes["B"]
     client = FakeJev(lambda h, c: 0.9 if c == a else None)
@@ -684,6 +712,125 @@ def test_post_rescore_in_background(emb_dir, codes, highlight_ids, monkeypatch, 
         first = c.post("/runs", json={}).json()["run_id"]
         _finish(first)
         resp = c.post("/runs", json={"code_id": a, "rescore_sample": True})
+        assert resp.status_code == 202, resp.text
+        run_id = resp.json()["run_id"]
+        _finish(run_id)
+        overview = c.get("/runs/overview").json()
+    assert overview["samples"][str(a)]["run_id"] == run_id
+    assert overview["samples"][str(b)]["run_id"] == first
+    assert str(a) not in overview["find_more"]
+
+
+# Fresh sample runs for one code
+
+
+def _code_sample(sessions, code_id: int, client) -> SearchRun:
+    db_c, db_t = sessions
+    run_id = search_run.create_run(db_t, code_id, fresh_sample=True)
+    search_run.run_search(db_c, db_t, run_id, client, random.Random(0))
+    db_t.expire_all()
+    return db_t.get(SearchRun, run_id)
+
+
+def test_code_sample_asks_only_that_code(codes, sessions, highlight_ids, concurrency, sample_size):
+    a = codes["A"]
+    client = FakeJev(lambda h, c: 0.9)
+    run = _code_sample(sessions, a, client)
+    assert run.status == "done" and run.scope_code_id is None
+    assert run.summary["kind"] == "sample" and run.summary["code_id"] == a
+    assert "rescore_of" not in run.summary
+    assert len(client.bodies) == 12
+    assert all(set(body["questions"]) == {f"c{a}"} for body in client.bodies)
+    sent = [body["state"]["highlight"]["id"] for body in client.bodies]
+    assert sorted(sent) == sorted(_sampled(highlight_ids, 12))
+    assert run.summary["codes"] == {str(a): {"positives": 12, "tries": 12, "few": False}}
+
+
+def test_code_sample_asks_a_complete_code(codes, sessions, highlight_ids, concurrency, sample_size):
+    from app.models import CodeCompletion
+
+    a = codes["A"]
+    db_t = sessions[1]
+    db_t.add(CodeCompletion(code_id=a, action="completed", created_by=101))
+    db_t.commit()
+    client = FakeJev(lambda h, c: 0.1)
+    _code_sample(sessions, a, client)
+    assert len(client.bodies) == 12
+    assert all(set(body["questions"]) == {f"c{a}"} for body in client.bodies)
+
+
+def test_code_sample_becomes_only_that_codes_sample(codes, sessions, highlight_ids, concurrency, sample_size):
+    a, b = codes["A"], codes["B"]
+    db_t = sessions[1]
+    first = _run(sessions, None, FakeJev(lambda h, c: 0.1), rank=None)
+    run = _code_sample(sessions, a, FakeJev(lambda h, c: 0.9))
+    current = judgments.current_samples(db_t)
+    assert current[a][0] == run.id
+    assert current[b][0] == first.id
+
+
+def test_code_sample_skips_facilitator_turns(codes, sessions, highlight_ids, concurrency, sample_size):
+    from app.models import HighlightMark
+
+    a = codes["A"]
+    db_t = sessions[1]
+    facilitator = _sampled(highlight_ids, 12)[0]
+    db_t.add(HighlightMark(highlight_id=facilitator, kind="facilitator", active=True, created_by=101))
+    db_t.commit()
+    client = FakeJev(lambda h, c: 0.9)
+    try:
+        _code_sample(sessions, a, client)
+    finally:
+        db_t.add(HighlightMark(highlight_id=facilitator, kind="facilitator", active=False, created_by=101))
+        db_t.commit()
+    sent = [body["state"]["highlight"]["id"] for body in client.bodies]
+    assert facilitator not in sent and len(sent) == 12
+
+
+def test_code_sample_refused_while_running(emb_dir, codes):
+    with TestClient(app) as c, TaggingSession() as s:
+        running = SearchRun(status="running")
+        s.add(running)
+        s.commit()
+        try:
+            resp = c.post("/runs", json={"code_id": codes["A"], "sample": True})
+            assert resp.status_code == 409
+            assert "already running" in resp.json()["detail"]
+        finally:
+            running.status = "failed"
+            s.commit()
+
+
+def test_post_code_sample_validation(emb_dir, codes):
+    a = codes["A"]
+    with TestClient(app) as c:
+        no_code = c.post("/runs", json={"sample": True})
+        with_bulk = c.post("/runs", json={"code_id": a, "sample": True, "bulk": True})
+        with_rescore = c.post("/runs", json={"code_id": a, "sample": True, "rescore_sample": True})
+        unknown = c.post("/runs", json={"code_id": 999999, "sample": True})
+    assert no_code.status_code == 400
+    assert with_bulk.status_code == 400
+    assert with_rescore.status_code == 400
+    assert unknown.status_code == 404
+
+
+def test_post_code_sample_retired_code_409(emb_dir, codes):
+    a = codes["A"]
+    with TaggingSession() as s:
+        edit_code(s, a, CodeEdit(status="RETIRED"))
+    with TestClient(app) as c:
+        resp = c.post("/runs", json={"code_id": a, "sample": True})
+    assert resp.status_code == 409 and "not an active code" in resp.json()["detail"]
+
+
+def test_post_code_sample_in_background(emb_dir, codes, highlight_ids, monkeypatch, concurrency, sample_size):
+    a, b = codes["A"], codes["B"]
+    client = FakeJev(lambda h, c: 0.0)
+    monkeypatch.setattr(search_run, "HttpJevClient", lambda: client)
+    with TestClient(app) as c:
+        first = c.post("/runs", json={}).json()["run_id"]
+        _finish(first)
+        resp = c.post("/runs", json={"code_id": a, "sample": True})
         assert resp.status_code == 202, resp.text
         run_id = resp.json()["run_id"]
         _finish(run_id)

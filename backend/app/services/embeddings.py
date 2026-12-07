@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from typing import Protocol
 
@@ -20,6 +21,8 @@ OPENAI_BATCH = 256
 HIGHLIGHTS = ("highlights.npy", "highlight_ids.json")
 CODES = ("codes.npy", "code_ids.json")
 
+log = logging.getLogger(__name__)
+
 
 class EmbeddingClient(Protocol):
     def embed(self, texts: list[str]) -> tuple[list[list[float]], int]:
@@ -34,14 +37,20 @@ class NoCodeVector(LookupError):
 class OpenAIEmbeddingClient:
     """Paid. Never construct this in tests."""
 
-    def __init__(self) -> None:
+    def __init__(self, timeout: float | None = None, max_retries: int | None = None) -> None:
+        """timeout and max_retries left as None keep the OpenAI SDK's defaults."""
         config = get_config()
         api_key = config.openai_api_key()
         if not api_key:
             raise RuntimeError("OPENAI_API_KEY is not set in the environment or backend/.env.")
         from openai import OpenAI
 
-        self._client = OpenAI(api_key=api_key, base_url=config.openai_base_url() or None)
+        limits: dict = {}
+        if timeout is not None:
+            limits["timeout"] = timeout
+        if max_retries is not None:
+            limits["max_retries"] = max_retries
+        self._client = OpenAI(api_key=api_key, base_url=config.openai_base_url() or None, **limits)
         self._model = config.embeddings.model
 
     def embed(self, texts: list[str]) -> tuple[list[list[float]], int]:
@@ -222,6 +231,36 @@ def embed_all(db_c: Session, db_t: Session, client: EmbeddingClient) -> dict:
         db_t.commit()
 
     return {"tokens_used": tokens_used}
+
+
+def embed_codes(db_t: Session, client: EmbeddingClient, code_ids: list[int]) -> int:
+    """Embeds the query of each given code (unknown ids are skipped) and clears its
+    query_stale. Code vectors are stored apart from the highlight matrix, so this works before
+    the first full embed. Returns the tokens used."""
+    codes = [c for c in (db_t.get(Code, cid) for cid in dict.fromkeys(code_ids)) if c is not None]
+    if not codes:
+        return 0
+    vectors, tokens = client.embed(_code_texts(db_t, codes))
+    _merge(CODES, [c.id for c in codes], _normalise(vectors))
+    for code in codes:
+        code.query_stale = False
+    db_t.commit()
+    return tokens
+
+
+def reembed_after_change(db_t: Session, code_ids: list[int]) -> None:
+    """Re-embeds the queries of codes whose name or definition just changed (a small paid call
+    the researcher approved without a prompt). Call only after the change has committed. Never
+    raises: on any failure the codes stay query_stale, so a find-more run gives its usual 409.
+    It runs inside the edit's request, so its client has a short timeout and no retries."""
+    if not code_ids:
+        return
+    try:
+        client = OpenAIEmbeddingClient(timeout=get_config().embeddings.reembed_timeout_seconds, max_retries=0)
+        embed_codes(db_t, client, code_ids)
+    except Exception as exc:  # noqa: BLE001  the edit is saved; only the refresh failed
+        db_t.rollback()
+        log.warning("Automatic re-embed of codes %s failed (%s); their queries stay stale.", code_ids, type(exc).__name__)
 
 
 def rank_candidates(code_id: int) -> list[int]:

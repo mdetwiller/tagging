@@ -43,10 +43,19 @@ def last_refinement_at(db: Session, code_id: int) -> datetime | None:
     return _newest(_last_boundary_revision_at(db, code_id), decided, user_rules)
 
 
+def _last_change(db: Session, code_id: int) -> tuple[datetime | None, str | None]:
+    """(when, which table: "revision" or "rules") of the newest name or definition revision,
+    or rules row; (None, None) without one."""
+    revision = _last_boundary_revision_at(db, code_id)
+    rules = db.scalar(select(func.max(CodeRules.created_at)).where(CodeRules.code_id == code_id))
+    if rules is not None and (revision is None or rules > revision):
+        return rules, "rules"
+    return revision, "revision" if revision is not None else None
+
+
 def last_change_at(db: Session, code_id: int) -> datetime | None:
     """The newest name or definition revision, or rules row. A threshold edit is not a change."""
-    rules = db.scalar(select(func.max(CodeRules.created_at)).where(CodeRules.code_id == code_id))
-    return _newest(_last_boundary_revision_at(db, code_id), rules)
+    return _last_change(db, code_id)[0]
 
 
 def _judged(db: Session, code_id: int) -> list[tuple[int, bool, datetime]]:
@@ -81,25 +90,29 @@ def unlock_status(db: Session, code_id: int) -> dict:
     judged = _judged(db, code_id)
     ai = latest_by_pair(db, [code_id], [hid for hid, _, _ in judged]) if judged else {}
 
-    def ai_yes(hid: int) -> bool | None:
+    def ai_probability(hid: int) -> float | None:
         latest = ai.get((code_id, hid))
-        if latest is None or latest.ai_probability is None:
-            return None
-        return latest.ai_probability >= code.threshold
+        return None if latest is None else latest.ai_probability
+
+    def ai_yes(hid: int) -> bool | None:
+        p = ai_probability(hid)
+        return None if p is None else p >= code.threshold
 
     refined_at = last_refinement_at(db, code_id)
-    changed_at = last_change_at(db, code_id)
+    changed_at, change_kind = _last_change(db, code_id)
     # A change that is not a refinement (a version restore's rules row) still restarts the count.
     refinement_window = _newest(refined_at, changed_at) if refined_at is not None else None
     since_refinement = [j for j in judged if j[2] > refinement_window] if refinement_window is not None else []
     since_change = [j for j in judged if j[2] > changed_at] if changed_at is not None else judged
 
     streak = 0
+    streak_breaker = None
     for hid, human, _ in since_change:
         call = ai_yes(hid)
         if call is None:
             continue
         if call != human:
+            streak_breaker = {"highlight_id": hid, "human": human, "ai_probability": ai_probability(hid)}
             break
         streak += 1
 
@@ -120,7 +133,10 @@ def unlock_status(db: Session, code_id: int) -> dict:
         "needed": bulk.judgments_after_refinement,
         "streak": streak,
         "streak_needed": bulk.clean_streak,
+        "streak_breaker": streak_breaker,
         "refined_at": refined_at.isoformat() if refined_at else None,
         "agreement": agreement,
         "agreement_warning": agreement["n"] > 0 and agreement["percent_match"] < bulk.agreement_warn_below,
+        "changed_at": changed_at.isoformat() if changed_at else None,
+        "change_kind": change_kind,
     }

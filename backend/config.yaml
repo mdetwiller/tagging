@@ -17,6 +17,7 @@ jev:
   max_attempts: 5
   backoff_start_seconds: 2
   max_starred_examples: 5  # starred highlights per code; Jev sees them all as examples that fit
+  max_edge_examples: 3  # edge cases per code; Jev sees them as borderline examples that still fit
   state_note: "A highlight from a recorded small-group community conversation (the American Conversation Project)."
 
 embeddings:
@@ -24,6 +25,7 @@ embeddings:
   dir: data/embeddings  # TAGGING_EMBEDDINGS_DIR overrides
   batch_size: 256
   usd_per_million_tokens: 0.02
+  reembed_timeout_seconds: 20  # automatic re-embed after an edit: per-request timeout, no retries
 
 drift:
   model: gpt-6.2-sol
@@ -56,8 +58,9 @@ bulk:  # bulk tagging: one code asked about every highlight
   judgments_after_refinement: 5  # distinct highlights judged after the latest refinement to unlock
   clean_streak: 5  # most recent verdicts matching Jev's call, since the last change, to unlock
   agreement_warn_below: 0.75  # percent match (0-1) on post-refinement judgments; warns, never blocks
-  spot_check_above: 10  # spot-check: random highlights at or above the threshold
-  spot_check_below: 10  # spot-check: random highlights within spot_check_band below the threshold
-  spot_check_band: 0.15
-  correction_warn_at: 3  # corrections on a bulk-tagged code before the flag turns to a warning
-  page_size: 50  # highlights per page in the Bulk view
+  spot_check_bands: [0.95, 0.85, 0.75, 0.65, 0.55]  # spot-check: Jev-score band centers, high to low
+  spot_check_per_band: 5  # random unjudged highlights per band
+  spot_check_band_halfwidth: 0.05  # a band covers [center - halfwidth, center + halfwidth)
+  spot_check_below_threshold: 5  # random unjudged highlights the bulk run called below the threshold
+  correction_warn_at: 5  # corrections on a bulk-tagged code before the flag turns to a warning
+  page_size: 50  # highlights per page in the Tagged page's list of tagged highlights you haven't judged

@@ -42,13 +42,6 @@ export interface CodeEdit {
   status?: CodeStatus;
 }
 
-export interface CodeRevision {
-  field: string;
-  before: string | null;
-  after: string | null;
-  created_at: string;
-}
-
 export interface ImportResult {
   codebook_id: number;
   parents: number;
@@ -169,6 +162,8 @@ export interface Row {
   starred: boolean;
   /** Marked as a facilitator turn, for every code. */
   facilitator: boolean;
+  /** The verdict is a Yes marked as an edge case: weak but in. Never true with `starred`. */
+  edge_case: boolean;
   other_codes: OtherCodeFinal[];
 }
 
@@ -190,17 +185,33 @@ export interface ReviewData {
   random: Row[];
   /** Every facilitator turn (all codes), newest mark first; left out of the sections above. */
   facilitator: Row[];
+  /** The review deck: the current sample plus find-more highlights Jev scored at or above the
+   * threshold, unjudged first, in an order seeded by the sample run. */
+  deck: Row[];
+  /** Find-more highlights Jev scored below the threshold or not at all, whatever their verdict;
+   * highest score first. */
+  deck_below: Row[];
+}
+
+/** One of the researcher's verdicts on a highlight for a code, from GET .../history. */
+export interface HistoryVerdict {
+  applied: boolean;
+  edge_case: boolean;
+  at: string;
+  /** The code's version when the verdict was given. */
+  version: number;
+}
+
+export interface HighlightHistory {
+  verdicts: HistoryVerdict[];
 }
 
 export interface JudgmentRequest {
   code_id: number;
   highlight_ids: number[];
   applied: boolean;
-}
-
-export interface HighlightStatusResult {
-  updated: number;
-  status: HighlightReviewStatus;
+  /** Only with `applied: true`: marks the Yes as an edge case (clears a star); a plain Yes clears the mark. */
+  edge_case?: boolean;
 }
 
 /** A code's editable values as a drift proposal sees them. */
@@ -307,6 +318,8 @@ export interface ProposalOutlier {
   human: "applied" | "not_applied";
   current_p: number;
   proposed_p: number;
+  /** As a review row's `other_codes`. */
+  other_codes: OtherCodeFinal[];
 }
 
 /** GET /proposals/{id}/outliers: the last Jev test, sorted into groups. */
@@ -333,32 +346,6 @@ export interface AcceptProposalRequest {
   values?: Partial<CodeValues>;
 }
 
-/** A saved copy of the current codebook's codes and rules (GET /codebook_versions). */
-export interface CodebookVersion {
-  id: number;
-  name: string;
-  /** "before_restore" is saved automatically just before a restore. */
-  source: "user" | "before_restore";
-  restored_version_id: number | null;
-  code_count: number;
-  created_at: string;
-}
-
-export interface VersionFieldChange {
-  field: "name" | "definition" | "threshold" | "parent_code_id" | "status" | "rules";
-  before: unknown;
-  after: unknown;
-}
-
-/** One code that restoring a version would change (GET /codebook_versions/{id}/diff). */
-export interface VersionChange {
-  code_id: number;
-  name: string;
-  /** "retire_added": the code was added after the version was saved. */
-  kind: "edit" | "retire_added";
-  changes: VersionFieldChange[];
-}
-
 export interface NewCode {
   name: string;
   definition: string;
@@ -378,6 +365,28 @@ export interface BulkUnlock {
   refined_at: string | null;
   agreement: Agreement;
   agreement_warning: boolean;
+  /** The verdict that last restarted the in-a-row count: the researcher's Yes / No and Jev's
+   * probability for it; null when nothing restarted it. */
+  streak_breaker: { highlight_id: number; human: boolean; ai_probability: number } | null;
+  /** The code's last name, definition or rules change; null when it has had none. */
+  changed_at: string | null;
+  change_kind: "revision" | "rules" | null;
+}
+
+/** One change in a code version: rules are `include` / `exclude`, newline-joined. `before` is
+ * null for a field set for the first time. */
+export interface CodeVersionChange {
+  field: string;
+  before: string | null;
+  after: string | null;
+}
+
+/** GET /codes/{id}/versions, oldest first. Version 1 is the import or creation. */
+export interface CodeVersion {
+  version: number;
+  at: string;
+  summary: string;
+  changes: CodeVersionChange[];
 }
 
 /** "running": the newest bulk run is running, even if it went stale. "done": the current bulk run
@@ -422,6 +431,13 @@ export interface BulkState {
   complete: boolean;
 }
 
+export interface AgreementCurrent {
+  n: number;
+  percent_match: number | null;
+  kappa: number | null;
+  skipped: number;
+}
+
 export interface BulkOverviewEntry {
   state: BulkStateName;
   /** Computed only while locked, ready or stale; false otherwise. */
@@ -431,6 +447,27 @@ export interface BulkOverviewEntry {
   complete: boolean;
   /** The current bulk run's totals at the code's threshold; null without a current run. */
   totals: BulkTotals | null;
+  /** Counts toward unlock, from `unlock_status`: either path unlocks. */
+  unlock: { judged_since_refinement: number; needed: number; streak: number; streak_needed: number };
+  /** Agreement over verdicts since the last change to the code (drives the agreement warning);
+   * null percent when `n` is 0. */
+  agreement: { n: number; percent_match: number | null };
+  /** Agreement on the current version, shown in the header and the code list: each
+   * non-facilitator highlight's latest verdict against Jev's call under the current version;
+   * `skipped` counts verdicts whose only Jev call predates it. Null percent and kappa when `n` is 0. */
+  agreement_current: AgreementCurrent;
+  /** Non-facilitator highlights whose final is yes. */
+  tags: number;
+  /** The non-facilitator corpus. */
+  corpus_total: number;
+  /** The code has a current sample. */
+  has_sample: boolean;
+}
+
+/** GET /bulk/corrections: every complete code of the current codebook with corrections, by name,
+ * each with its corrections as review rows, newest verdict first. */
+export interface AllCorrections {
+  codes: { code_id: number; name: string; rows: Row[] }[];
 }
 
 /** GET /bulk/overview: every active code of the current codebook, keyed by code id. */
@@ -445,11 +482,20 @@ export interface BulkHighlightsPage {
   rows: Row[];
 }
 
-/** GET /codes/{id}/bulk/spot_check: random unjudged highlights from the current bulk run, at or
- * above the threshold and just below it. Rows carry `source: "bulk"`. */
+/** One Jev-score band of a spot-check: highlights the bulk run called within the band around
+ * `center`, at or above the threshold. `rows` is empty when the band has no candidates. */
+export interface SpotCheckBand {
+  center: number;
+  rows: Row[];
+}
+
+/** GET /codes/{id}/bulk/spot_check: random unjudged highlights from the current bulk run, per
+ * score band (high to low; bands wholly below the threshold are left out) and below the
+ * threshold. The draw is seeded by the bulk run, so a refetch returns the same rows. Rows carry
+ * `source: "bulk"`. */
 export interface SpotCheck {
-  above: Row[];
-  below: Row[];
+  bands: SpotCheckBand[];
+  below_threshold: Row[];
 }
 
 /** Recorded on completion: `unanswered` is the bulk run's gaps; the other fields are there only

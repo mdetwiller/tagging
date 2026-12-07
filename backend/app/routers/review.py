@@ -42,7 +42,7 @@ def judge(
     db_c: Session = Depends(get_cortico_db),
 ) -> dict:
     try:
-        written = judgments.judge(db, body.code_id, body.highlight_ids, body.applied, db_c=db_c)
+        written = judgments.judge(db, body.code_id, body.highlight_ids, body.applied, db_c=db_c, edge_case=body.edge_case)
     except CodeNotFound as exc:
         raise _code_404(body.code_id) from exc
     except judgments.UnknownHighlights as exc:
