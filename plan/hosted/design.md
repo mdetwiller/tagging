@@ -265,12 +265,13 @@ Cortico V2 API for project 231 (codebook 266).
 - Not loaded: `user_id`, `user_name`, `secret`, `highlight_share_id`, `listen_count` (who
   made each highlight and share secrets don't belong in the hosted database).
 - Each highlight carries `codes` (2 to 6 Cortico code names, 70 distinct, from codebook 266).
-  These are the existing human codings in Cortico. Whether they are loaded is open
-  question 10.1.
+  These are the existing human codings in Cortico. They are loaded into a new shared table,
+  `cortico.cortico_code` (highlight id, Cortico code name), for the researcher's combined
+  view only (the user's decision). No tester view exposes them.
 
-## 10. Open question
+## 10. Codebook and combined view (user's decisions, 2026-12-06)
 
-1. Which codebook do testers get, and should the Cortico `codes` already on each highlight be
-   kept? Options: not loaded at all, so testers start blind (my pick, since showing them
-   would bias testers' judgments); or loaded into the `cortico` schema for the researcher's
-   combined view only, as a reference column testers never see.
+- Testers start from a Codestormer reconciled codebook, imported by `add-tester --codebook`
+  through the existing import (`CLAUDE.md` §5 contract). Every tester gets the same file.
+- `admin.all_judgments` gains a `cortico_codes` column: the highlight's Cortico code names,
+  newline-joined, as a reference. It is not matched to Codestormer codes.
