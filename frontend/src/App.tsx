@@ -30,20 +30,10 @@ export default function App() {
   const { run, error: runError, start: startRun, startBulk, resume: resumeBulk, refresh: refreshRun } = useRun(onRunFinished);
   const [overview, setOverview] = useState<RunOverview | null>(null);
   const [bulkOverview, setBulkOverview] = useState<BulkOverview | null>(null);
-  // The code whose corrections list the code list's flag asked for, numbered per click.
+  // The code whose corrections list the code list's flag or tray asked for, numbered per click.
   const [correctionsOpen, setCorrectionsOpen] = useState<{ codeId: number; seq: number } | null>(null);
   const [judgmentsChanged, setJudgmentsChanged] = useState(0);
   const onJudgmentsChanged = useCallback(() => setJudgmentsChanged((n) => n + 1), []);
-  // Bumped per code when a verdict is given outside its page (the corrections tray), so an open
-  // ReviewPane for that code refetches.
-  const [codeRefresh, setCodeRefresh] = useState<Record<number, number>>({});
-  const onTrayJudged = useCallback(
-    (codeId: number) => {
-      setCodeRefresh((prev) => ({ ...prev, [codeId]: (prev[codeId] ?? 0) + 1 }));
-      onJudgmentsChanged();
-    },
-    [onJudgmentsChanged]
-  );
 
   // Drift proposals by code id, newest first. Only codes whose proposals have been fetched have
   // an entry; each fetch is numbered so an older response can't overwrite a newer one.
@@ -257,7 +247,6 @@ export default function App() {
             onEdited={refreshAll}
             bulkOverview={bulkOverview}
             onOpenCorrections={openCorrections}
-            onJudged={onTrayJudged}
           />
         )}
         <div className="researcher">
@@ -312,7 +301,7 @@ export default function App() {
             codeId={selected.id}
             codebook={codebook}
             activeCodes={activeCodes}
-            refreshKey={runsFinished + (codeRefresh[selected.id] ?? 0)}
+            refreshKey={runsFinished}
             run={run}
             onStartRun={startRun}
             onStartBulk={startBulk}

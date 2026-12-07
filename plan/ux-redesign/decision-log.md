@@ -365,6 +365,10 @@ Implications (Claude's, to confirm):
 - Researcher's response to version 2 (via the ranked flows): nothing a tester uses should
   hide behind ⋯. Star, Facilitator, apply another code, Find more, Run sample and Rerun
   sample all stay visible at first glance. Visual weight, not hiding, sets the hierarchy.
+- 2026-12-06: the researcher found the sidebar's corrections tray confusing, because it showed
+  highlight text and verdict buttons in the sidebar. The tray now lists one line per finished
+  code with corrections ("Civic life · 3"); clicking a line opens that code's corrections in
+  its header, already expanded and scrolled into view, and judging happens only there.
 
 ## Redesigned flows, ranked (target state, revised 2026-12-06)
 

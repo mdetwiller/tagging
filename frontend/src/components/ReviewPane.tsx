@@ -16,8 +16,7 @@ interface Props {
   /** The current codebook; a new object (after an edit) triggers a refetch. */
   codebook: Codebook;
   activeCodes: CodeOut[];
-  /** Changes when a run finishes or a verdict for this code is given outside its page (the
-   * corrections tray), so the review, bulk state and spot-check are refetched. */
+  /** Changes when a run finishes, so the review, bulk state and spot-check are refetched. */
   refreshKey: number;
   /** The newest run, polled by App while it runs. */
   run: RunStatus | null;
@@ -45,7 +44,8 @@ interface Props {
   onProposalDecided: (codeId: number) => Promise<void>;
   /** After a bulk run starts or resumes, and after Mark complete, Reopen or Dismiss, so the code list's bulk overview is reloaded. */
   onBulkChanged: () => void;
-  /** Bumped when the code list's corrections flag is clicked for this code; above 0 opens the list. */
+  /** Bumped when the code list's corrections flag or tray line is clicked for this code; above 0
+   * opens the list and scrolls it into view once it renders. */
   correctionsSeq: number;
 }
 
@@ -92,18 +92,14 @@ export default function ReviewPane({
     setSpotCheck(null);
     setSpotCheckRunId(null);
   }
-  // A tray verdict for this code (refreshKey changes) may have added to its session.
-  const [seenRefreshKey, setSeenRefreshKey] = useState(refreshKey);
-  if (refreshKey !== seenRefreshKey) {
-    setSeenRefreshKey(refreshKey);
-    setSessionCount(sessionIds(codeId).size);
-  }
   const [showCorrections, setShowCorrections] = useState(correctionsSeq > 0);
   const [seenCorrectionsSeq, setSeenCorrectionsSeq] = useState(correctionsSeq);
   if (correctionsSeq !== seenCorrectionsSeq) {
     setSeenCorrectionsSeq(correctionsSeq);
     if (correctionsSeq > 0) setShowCorrections(true);
   }
+  const correctionsRef = useRef<HTMLDivElement>(null);
+  const scrolledCorrectionsSeq = useRef(0);
   // Reviewing, Ready and Out of date judge on the deck; Tagged and Finished on the spot-check.
   const stage = overview
     ? stageOf(overview)
@@ -191,6 +187,15 @@ export default function ReviewPane({
       requests.current++;
     };
   }, [fetchSpotCheck, codebook, refreshKey, spotRetry]);
+
+  // The header's corrections render only once the review, bulk state and overview have loaded, so
+  // each new seq scrolls the first time the section exists.
+  useEffect(() => {
+    if (correctionsSeq === 0 || scrolledCorrectionsSeq.current === correctionsSeq) return;
+    if (!correctionsRef.current) return;
+    scrolledCorrectionsSeq.current = correctionsSeq;
+    correctionsRef.current.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, [correctionsSeq, showCorrections, data, bulk, overview, deckStage]);
 
   /** A deck or below-threshold row changed: patch it in place, so the current card stays, and
    * refetch in the background for the unlock, the code list and the other sections. */
@@ -343,12 +348,14 @@ export default function ReviewPane({
           correctionsOpen={showCorrections}
         >
           {!deckStage && showCorrections && (
-            <TaggedCorrections
-              codeId={codeId}
-              threshold={code.threshold}
-              onRowChanged={taggedRowChanged}
-              onDismissed={dismissed}
-            />
+            <div ref={correctionsRef}>
+              <TaggedCorrections
+                codeId={codeId}
+                threshold={code.threshold}
+                onRowChanged={taggedRowChanged}
+                onDismissed={dismissed}
+              />
+            </div>
           )}
           {proposalPanel}
         </CodeHeader>

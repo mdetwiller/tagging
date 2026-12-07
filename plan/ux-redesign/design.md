@@ -105,8 +105,11 @@ becomes automatic), codebook import and topic suggestion (researcher preparation
 - Pills are only for counts; progress is only dots.
 - Needs review: a finished code with 5 or more corrections shows a small amber flag; hovering
   reads "5 corrections". It stays a finished code (green check), in the Finished group.
-- Below Finished: a one-line "N corrections waiting ▸" tray that opens only the corrected
-  highlights of finished codes (not the whole code).
+- Below Finished: a one-line "N corrections waiting ▸" tray, collapsed by default (N is the
+  total). Opened, it lists one line per finished code with corrections, by name, with its count
+  ("Civic life · 3"); no highlight text or verdict controls in the sidebar. Clicking a line opens
+  that code's page with its header corrections ("⚑ N corrections ▾") already open and scrolled
+  into view, where the researcher rejudges them.
 - Clicking a name opens that code's page.
 
 ### 5.3 A code in Reviewing (prototype tab 2)
@@ -311,8 +314,8 @@ embeddings prompt, "Check for drift" rename).
 - Component structure, state management and styling, within the hierarchy above.
 - Exact copy for hover explanations, as long as it says what the prototype says.
 - How the Ready state's "Tag all highlights" and the bulk progress bar sit in the header.
-- How the "corrections waiting" tray opens (popover or panel), as long as it shows only the
-  corrected highlights.
+- How the "corrections waiting" tray opens (popover or panel), as long as it lists only the
+  finished codes with corrections and their counts.
 
 ## 10. Open items (the researcher answers these before the affected phase)
 

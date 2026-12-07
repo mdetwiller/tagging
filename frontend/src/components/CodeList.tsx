@@ -12,10 +12,8 @@ interface Props {
   onEdited: () => Promise<void>;
   /** Each active code's bulk state, from GET /bulk/overview; null until it loads. */
   bulkOverview: BulkOverview | null;
-  /** The amber flag was clicked: open the code's page with its corrections listed. */
+  /** The amber flag or a corrections tray line was clicked: open the code's page with its corrections listed. */
   onOpenCorrections: (codeId: number) => void;
-  /** A verdict was given in the corrections tray, for that code. */
-  onJudged: (codeId: number) => void;
 }
 
 const FINISHED_OPEN_KEY = "tagging.finishedOpen";
@@ -41,7 +39,7 @@ interface ListedCode {
   child: boolean;
 }
 
-export default function CodeList({ codebook, selectedCodeId, onSelect, onEdited, bulkOverview, onOpenCorrections, onJudged }: Props) {
+export default function CodeList({ codebook, selectedCodeId, onSelect, onEdited, bulkOverview, onOpenCorrections }: Props) {
   const [finishedOpen, setFinishedOpen] = useState(readFinishedOpen);
   const [retiredOpen, setRetiredOpen] = useState(false);
 
@@ -49,13 +47,17 @@ export default function CodeList({ codebook, selectedCodeId, onSelect, onEdited,
     () => codebook.codes.flatMap((p) => [{ code: p, child: false }, ...p.children.map((c) => ({ code: c, child: true }))]),
     [codebook]
   );
-  const thresholds = useMemo(() => Object.fromEntries(listed.map(({ code }) => [code.id, code.threshold])), [listed]);
 
   const entryOf = (id: number) => bulkOverview?.[String(id)];
   const active = listed.filter(({ code }) => code.status === "ACTIVE");
   const finished = active.filter(({ code }) => entryOf(code.id)?.complete === true);
   const inProgress = active.filter(({ code }) => entryOf(code.id)?.complete !== true);
   const retired = listed.filter(({ code }) => code.status !== "ACTIVE");
+  // Ordered like GET /bulk/corrections (name, then id); counts are the header flag's.
+  const trayCodes = finished
+    .map(({ code }) => ({ id: code.id, name: code.name, corrections: entryOf(code.id)?.corrections ?? 0 }))
+    .filter((c) => c.corrections > 0)
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id - b.id));
 
   function toggleFinished() {
     writeFinishedOpen(!finishedOpen);
@@ -96,7 +98,7 @@ export default function CodeList({ codebook, selectedCodeId, onSelect, onEdited,
           {finishedOpen && <div className="cl-rows">{finished.map(row)}</div>}
         </>
       )}
-      <CorrectionsTray thresholds={thresholds} refreshKey={bulkOverview} onJudged={onJudged} />
+      <CorrectionsTray codes={trayCodes} onOpen={onOpenCorrections} />
       {retired.length > 0 && (
         <>
           <button className="cl-group" aria-expanded={retiredOpen} onClick={() => setRetiredOpen((o) => !o)}>
