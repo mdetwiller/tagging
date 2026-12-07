@@ -120,7 +120,13 @@ def setup_database(admin_engine: Engine, app_role: str, app_password: str) -> No
 
 
 def _removed_ids(data: dict) -> set[int]:
-    return {int(i) for ids in (data.get("removed") or {}).values() for i in ids}
+    # "duplicates" and "contained" entries are {"id", "duplicate_of" | "contained_in"};
+    # the other lists hold bare ids. Only "id" is removed.
+    return {
+        int(i["id"] if isinstance(i, dict) else i)
+        for ids in (data.get("removed") or {}).values()
+        for i in ids
+    }
 
 
 def _count_rows(conn: Connection, schema: str, table: str) -> int:

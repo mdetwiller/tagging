@@ -14,9 +14,17 @@
     "no_codes": [
       9101
     ],
-    "duplicates": [],
+    "duplicates": [
+      {
+        "id": 9102,
+        "duplicate_of": 9001
+      }
+    ],
     "contained": [
-      9003
+      {
+        "id": 9003,
+        "contained_in": 9001
+      }
     ]
   },
   "highlights": [
