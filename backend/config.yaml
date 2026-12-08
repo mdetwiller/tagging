@@ -71,3 +71,8 @@ hosted:  # applies only when DATABASE_URL is set (one Postgres schema per tester
   token_ttl_hours: 720  # how long a tester's sign-in token lasts
   login_max_failures: 10  # wrong access codes from one client IP before 429
   login_window_seconds: 600  # window for login_max_failures
+  # One pool for all Postgres use. pool_size + pool_max_overflow must stay under Supabase's
+  # session-pooler client limit (15), with room for admin.py and a deploy's old instance.
+  pool_size: 8
+  pool_max_overflow: 4
+  pool_timeout_seconds: 30  # how long a request waits for a free connection before failing
