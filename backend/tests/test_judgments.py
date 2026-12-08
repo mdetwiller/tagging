@@ -286,10 +286,11 @@ def test_review_combines_sample_and_find_more_runs(client, db, codes, highlights
     first = body["found"][0]
     with CorticoSession() as s:
         row = s.get(Highlight, h[0])
-        project_id = s.get(Conversation, row.conversation_id).project_id
+        conversation = s.get(Conversation, row.conversation_id)
         text = row.text
     assert first == {
-        "highlight_id": h[0], "conversation_id": row.conversation_id, "project_id": project_id,
+        "highlight_id": h[0], "conversation_id": row.conversation_id, "project_id": conversation.project_id,
+        "conversation_title": conversation.title, "speaker": None,
         "text": text, "ai_probability": 0.9, "human": None, "final": True,
         "status": first["status"], "source": "sample", "starred": False, "edge_case": False, "facilitator": False,
         "other_codes": [{"code_id": b, "name": "B", "final": False}, {"code_id": codes["C"], "name": "C", "final": None}],
@@ -476,6 +477,20 @@ def test_deck_holds_only_highlights_at_or_above_threshold(client, db, codes, hig
     # Existing sections are unchanged.
     assert _ids(body["below_threshold"]) == [h[5]]
     assert set(body["deck"][0]) == set(body["found"][0])
+
+
+def test_review_rows_carry_conversation_title_and_no_speaker_locally(client, db, codes, highlights):
+    s = _deck_setup(db, codes, highlights)
+    try:
+        body = client.get(f"/codes/{s['code']}/review").json()
+    finally:
+        judgments.set_facilitator(db, [s["h"][7]], False)
+    with CorticoSession() as c:
+        titles = dict(c.execute(select(Conversation.id, Conversation.title)).all())
+    row = body["deck"][0]
+    assert row["conversation_title"] == titles[row["conversation_id"]]
+    # The local snapshot has no highlight_speaker table.
+    assert row["speaker"] is None
 
 
 def test_deck_unjudged_first(client, db, codes, highlights):

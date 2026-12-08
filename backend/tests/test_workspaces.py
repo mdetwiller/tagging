@@ -115,6 +115,45 @@ def test_load_cortico_idempotent(ws):
 
 
 @needs_pg
+def test_load_speakers_shows_each_tester_only_their_highlights(ws):
+    engine, names, _, app_engine = ws
+    workspaces.load_cortico(engine, _fixture("highlights_small.json"))
+    codebook = _fixture("reconciled_small.json")
+    # Added before the speakers exist: load-speakers must give this tester the view too.
+    early, _ = workspaces.add_tester(engine, _label("early"), codebook, None)
+    data = {
+        "highlights": {
+            "9001": {"speaker": "Ana", "speakers": ["Ana", "Ben"]},
+            "9002": {"speaker": None, "speakers": []},
+            "424242": {"speaker": "Nobody", "speakers": ["Nobody"]},
+        }
+    }
+    assert workspaces.load_speakers(engine, data) == {"loaded": 2, "skipped": 1}
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(f'SELECT highlight_id, speaker, speakers FROM "{names.cortico}".highlight_speaker ORDER BY 1')
+        ).all()
+    assert [tuple(r) for r in rows] == [(9001, "Ana", "Ana, Ben"), (9002, None, None)]
+
+    # A re-run updates rather than duplicating.
+    data["highlights"]["9001"] = {"speaker": "Ben", "speakers": ["Ben"]}
+    workspaces.load_speakers(engine, data)
+    later, _ = workspaces.add_tester(engine, _label("later"), codebook, None)
+    for tester in (early, later):
+        with workspaces.use_schema(tester.schema_name), CorticoSession(bind=app_engine()) as db_c:
+            assert judgments.speakers_for(db_c, [9001, 9002, 9004]) == {9001: "Ben"}
+
+
+@needs_pg
+def test_speakers_for_is_empty_before_any_speakers_are_loaded(ws):
+    engine, _, _, app_engine = ws
+    workspaces.load_cortico(engine, _fixture("highlights_small.json"))
+    tester, _ = workspaces.add_tester(engine, _label("a"), _fixture("reconciled_small.json"), None)
+    with workspaces.use_schema(tester.schema_name), CorticoSession(bind=app_engine()) as db_c:
+        assert judgments.speakers_for(db_c, [9001]) == {}
+
+
+@needs_pg
 def test_add_tester_isolated(ws):
     engine, _, _, _ = ws
     workspaces.load_cortico(engine, _fixture("highlights_small.json"))

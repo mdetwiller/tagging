@@ -4,13 +4,13 @@ import random
 from dataclasses import dataclass
 from typing import Callable, Iterable, Literal
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from ..config import get_config
 from ..db import CorticoSession
 from ..models import Code, Coding, DriftProposal, HighlightStatus, ProposalScore, RunHighlight, SearchRun
-from ..models_cortico import Conversation, Highlight
+from ..models_cortico import Conversation, Highlight, HighlightSpeaker
 from . import embeddings, marks, rules, search_run
 from .codebook_edit import CodeNotFound
 
@@ -401,6 +401,22 @@ def other_codes_builder(db: Session, code_id: int, listed: list[int]) -> Callabl
     return build
 
 
+def speakers_for(db_c: Session, ids: list[int]) -> dict[int, str]:
+    """Each highlight's shown speaker. Only the hosted database has `highlight_speaker`, and only
+    once `admin.py load-speakers` (or a view rebuild) made it, so without it there are none."""
+    if not ids or db_c.get_bind().dialect.name != "postgresql":
+        return {}
+    if db_c.scalar(text("SELECT to_regclass('highlight_speaker')")) is None:
+        return {}
+    return {
+        hid: speaker
+        for hid, speaker in db_c.execute(
+            select(HighlightSpeaker.highlight_id, HighlightSpeaker.speaker).where(HighlightSpeaker.highlight_id.in_(ids))
+        )
+        if speaker
+    }
+
+
 def row_builder(
     db: Session,
     db_c: Session,
@@ -422,13 +438,15 @@ def row_builder(
             select(Highlight.id, Highlight.text, Highlight.conversation_id).where(Highlight.id.in_(listed))
         )
     }
-    projects = dict(
-        db_c.execute(
-            select(Conversation.id, Conversation.project_id).where(
+    conversations = {
+        cid: (project_id, title)
+        for cid, project_id, title in db_c.execute(
+            select(Conversation.id, Conversation.project_id, Conversation.title).where(
                 Conversation.id.in_({c for _, c in texts.values()})
             )
-        ).all()
-    )
+        )
+    }
+    speakers = speakers_for(db_c, listed)
     statuses = dict(
         db.execute(select(HighlightStatus.highlight_id, HighlightStatus.status).where(HighlightStatus.highlight_id.in_(listed))).all()
     )
@@ -439,7 +457,9 @@ def row_builder(
         return {
             "highlight_id": hid,
             "conversation_id": conversation_id,
-            "project_id": projects.get(conversation_id),
+            "project_id": conversations.get(conversation_id, (None, None))[0],
+            "conversation_title": conversations.get(conversation_id, (None, None))[1],
+            "speaker": speakers.get(hid),
             "text": text,
             "ai_probability": latest.ai_probability,
             "human": latest.human,

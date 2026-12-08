@@ -150,6 +150,9 @@ export interface Row {
   highlight_id: number;
   conversation_id: number | null;
   project_id: number | null;
+  conversation_title: string | null;
+  /** Who speaks most in the highlight; hosted only, once the speakers are loaded. */
+  speaker: string | null;
   text: string;
   ai_probability: number | null;
   human: HumanDecision | null;
