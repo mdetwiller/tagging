@@ -49,7 +49,7 @@ def main() -> int:
 
         result = speakers.fetch(export, client, existing, checkpoint=checkpoint)
     except speakers.SpeakerFetchError as exc:
-        print(f"Error: {exc}. What was fetched so far is in {out}; run again to continue.", file=sys.stderr)
+        print(speakers.failure_message(exc, out), file=sys.stderr)
         return 1
     out.write_text(json.dumps(result, indent=1))
     named = sum(1 for v in result["highlights"].values() if v["speaker"])

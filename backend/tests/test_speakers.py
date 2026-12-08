@@ -133,3 +133,14 @@ def test_read_key_from_env_then_file(tmp_path, monkeypatch):
     monkeypatch.delenv("CORTICO_API_KEY")
     with pytest.raises(speakers.SpeakerFetchError):
         speakers.read_key([tmp_path / "absent"])
+
+
+def test_failure_message_names_the_file_only_when_one_was_written(tmp_path):
+    out = tmp_path / "project_1_speakers.json"
+    error = speakers.SpeakerFetchError("highlight 7: HTTP 401")
+    assert speakers.failure_message(error, out) == (
+        "Error: highlight 7: HTTP 401. Nothing was saved yet; run again once this is fixed."
+    )
+    out.write_text("{}")
+    message = speakers.failure_message(error, out)
+    assert str(out) in message and "run again to continue" in message
