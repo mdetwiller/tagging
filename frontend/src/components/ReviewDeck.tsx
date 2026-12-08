@@ -56,25 +56,36 @@ function isEditable(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
-/** The highlight text, scrolling inside a fixed height; the hint shows only on overflow. Keyed
- * by highlight, so the scroll position and measurement start fresh per card. */
+/** The highlight text, scrolling inside a fixed height; on overflow the hint keeps its line, and
+ * is visible while there is more text below the visible part. Keyed by highlight, so the scroll position and measurement start fresh
+ * per card. */
 function DeckText({ text }: { text: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [overflows, setOverflows] = useState(false);
+  const [moreBelow, setMoreBelow] = useState(false);
+  const measure = () => {
+    const el = ref.current;
+    if (!el) return;
+    setOverflows(el.scrollHeight > el.clientHeight + 2);
+    setMoreBelow(el.scrollTop + el.clientHeight < el.scrollHeight - 2);
+  };
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 2);
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
   }, [text]);
   return (
     <>
-      <div ref={ref} className="deck-text">
+      <div ref={ref} className="deck-text" onScroll={measure}>
         {text}
       </div>
-      {overflows && <div className="deck-scrollhint">Scroll for the rest of this highlight ↓</div>}
+      {overflows && (
+        <div className="deck-scrollhint" style={moreBelow ? undefined : { visibility: "hidden" }} aria-hidden={!moreBelow}>
+          Scroll for the rest of this highlight ↓
+        </div>
+      )}
     </>
   );
 }
@@ -144,11 +155,20 @@ export default function ReviewDeck({
   const verdictInFlight = (id: number) => (verdictsInFlight.current.get(id) ?? 0) > 0;
   const isJudged = (id: number) => (known.get(id)?.human ?? null) !== null || verdictInFlight(id);
   const unjudged = deck.filter((r) => r.human === null && !r.facilitator);
-  const judgedRows = deck.filter((r) => r.human !== null && !r.facilitator);
+  // Judged Below threshold highlights are listed too, so every verdict on the code shows here;
+  // they open in the Below threshold list, since they are never deck cards.
+  const judgedBelow = below.filter((r) => r.human !== null && !r.facilitator);
+  const judgedBelowIds = new Set(judgedBelow.map((r) => r.highlight_id));
+  const judgedRows = [...deck.filter((r) => r.human !== null && !r.facilitator), ...judgedBelow];
   const atEnd = pos >= order.length;
   const currentId = atEnd ? null : order[pos];
   const current = currentId === null ? undefined : known.get(currentId);
   const showCard = !pausing && current !== undefined;
+
+  function showBelow(id: number) {
+    setBelowOpen(true);
+    requestAnimationFrame(() => document.getElementById(`hl-${id}`)?.scrollIntoView({ block: "center" }));
+  }
 
   function bringToFront(id: number) {
     setOutgoing(null);
@@ -468,12 +488,16 @@ export default function ReviewDeck({
                   const v = verdictOf(r);
                   return (
                     <li key={r.highlight_id}>
-                      <button type="button" className="deck-strip-row" onClick={() => bringToFront(r.highlight_id)}>
+                      <button type="button" className="deck-strip-row" onClick={() =>
+                          judgedBelowIds.has(r.highlight_id) ? showBelow(r.highlight_id) : bringToFront(r.highlight_id)
+                        }
+                      >
                         <span className={`deck-pill deck-pill-${v}`}>
                           {v && VERDICT_WORDS[v]}
                           {r.starred ? " ★" : ""}
                         </span>
                         <span>{firstWords(r.text)}</span>
+                        {judgedBelowIds.has(r.highlight_id) && <span className="muted">below threshold</span>}
                       </button>
                     </li>
                   );
