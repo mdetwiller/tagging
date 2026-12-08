@@ -296,6 +296,7 @@ analyse.
 | Re-embed a tester's stale codes (Ask first: paid) | `cd backend && .venv/bin/python scripts/admin.py embed-codes --label "<tester name>"` | Then redeploy the backend. |
 | After `embed-highlights` or `embed-codes` | Restart: Render dashboard, the service, "Manual Deploy", "Restart service" (Ask first) | The backend caches vectors in memory and reloads them only on start. |
 | After a schema change (new table or column in the code) | `cd backend && .venv/bin/python scripts/admin.py migrate` | `create_all` in every tester schema; it only adds missing tables. A new or changed column on an existing table needs a migration plan first (CLAUDE.md §3). Deploy the new image after. |
+| Logs show `EMAXCONNSESSION max clients reached` | Wait a minute and retry; if it repeats, lower `hosted.pool_size` / `hosted.pool_max_overflow` in `backend/config.yaml` and redeploy | Supabase's session pooler allows 15 clients in all. The backend uses one pool of at most `pool_size + pool_max_overflow` (8 + 4), which leaves room for `admin.py`. During a deploy the old instance briefly holds its connections too. |
 | Tester views look wrong | `cd backend && .venv/bin/python scripts/admin.py rebuild-views` | Rebuilds each tester's Cortico views and `admin.all_judgments`. |
 | Ship a code change (Ask first: deploys) | Merge to `main`, then Render dashboard, "Manual Deploy", "Deploy latest commit" | A frontend change: `cd frontend && npx vercel deploy --prod`. |
 

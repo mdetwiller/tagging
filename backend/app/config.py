@@ -123,6 +123,9 @@ class HostedConfig(BaseModel):
     token_ttl_hours: int = 720
     login_max_failures: int = 10
     login_window_seconds: int = 600
+    pool_size: int = 8
+    pool_max_overflow: int = 4
+    pool_timeout_seconds: int = 30
 
 
 class Config(BaseModel):

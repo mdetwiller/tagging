@@ -12,10 +12,18 @@ config = get_config()
 
 
 def _postgres_engine(url: str):
-    return create_engine(url, pool_pre_ping=True)
+    pool = config.hosted_settings
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=pool.pool_size,
+        max_overflow=pool.pool_max_overflow,
+        pool_timeout=pool.pool_timeout_seconds,
+    )
 
 
 if config.hosted:
+    # Shared with tagging_engine below, so the whole app stays within one pool's limit.
     cortico_engine = _postgres_engine(config.database_url)
 else:
     # mode=ro&immutable=1 makes SQLite itself refuse writes to the snapshot; query_only is a
@@ -36,7 +44,9 @@ CorticoBase = declarative_base()
 # TAGGING_TEST_PG_URL is for tests only and never makes the app hosted.
 _tagging_pg_url = config.database_url or os.environ.get("TAGGING_TEST_PG_URL") or None
 
-if _tagging_pg_url:
+if config.hosted:
+    tagging_engine = cortico_engine
+elif _tagging_pg_url:
     tagging_engine = _postgres_engine(_tagging_pg_url)
 else:
     tagging_engine = create_engine(
