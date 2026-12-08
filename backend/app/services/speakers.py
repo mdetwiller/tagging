@@ -21,6 +21,14 @@ class SpeakerFetchError(RuntimeError):
     pass
 
 
+def failure_message(error: Exception, out: Path) -> str:
+    """What fetch_speakers.py prints when a run stops: point at the speakers file only when
+    one was written, because checkpoints come every 50 highlights."""
+    if out.exists():
+        return f"Error: {error}. What was fetched up to the last checkpoint is in {out}; run again to continue."
+    return f"Error: {error}. Nothing was saved yet; run again once this is fixed."
+
+
 class TranscriptClient(Protocol):
     def transcript(self, highlight_id: int) -> list[dict] | None:
         """The highlight's snippets, or None when Cortico has no such highlight."""
