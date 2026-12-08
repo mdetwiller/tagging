@@ -1160,6 +1160,44 @@ textarea.ch-def {
   color: inherit;
 }
 
+/* The threshold and definition look like fields, so it's clear they can be edited. The edit
+   control keeps the same box, so nothing moves when it opens. */
+.inline-edit.ch-threshold,
+.inline-edit.ch-def,
+.inline-edit-field.ch-threshold,
+.inline-edit-field.ch-def {
+  margin-left: 0;
+  border: 1px solid #d6d6d0;
+  border-radius: 5px;
+  background: #fff;
+  box-shadow: none;
+}
+
+.inline-edit.ch-threshold,
+.inline-edit-field.ch-threshold {
+  display: inline-block;
+  padding: 1px 7px;
+}
+
+.inline-edit.ch-def,
+.inline-edit-field.ch-def {
+  display: block;
+  box-sizing: border-box;
+  padding: 6px 9px;
+}
+
+.inline-edit.ch-threshold:hover,
+.inline-edit.ch-def:hover {
+  border-color: #a9a9a2;
+  background: #fff;
+}
+
+.inline-edit-field.ch-threshold:focus,
+.inline-edit-field.ch-def:focus {
+  border-color: #7a8fb0;
+  box-shadow: 0 0 0 2px #dfe7f4;
+}
+
 .inline-edit-wrap {
   display: inline;
 }
