@@ -370,9 +370,9 @@ export default function ReviewDeck({
         className={`deck-card${className}`}
       >
         <div className="deck-num">#{row.highlight_id}</div>
-        <DeckText key={row.highlight_id} text={row.text} />
+        <DeckText key={`text-${row.highlight_id}`} text={row.text} />
         <OtherCodes
-          key={row.highlight_id}
+          key={`codes-${row.highlight_id}`}
           row={row}
           codeId={codeId}
           activeCodes={otherCodes}
