@@ -308,9 +308,10 @@ embeddings prompt, "Check for drift" rename).
 
 ## 8b. The researcher's answers to the builder check and backend questions (2026-12-06)
 
-1. **Deck contents.** The deck holds the sample plus Find more's results that Jev scored at or
-   above the threshold. Find more's results below the threshold go to a collapsed "Below
-   threshold" list under the deck (verdict control on each row, clamped text).
+1. **Deck contents.** The deck holds the sample and Find more's results that Jev scored at or
+   above the threshold. The rest of both, below the threshold or unanswered, go to a collapsed
+   "Below threshold" list under the deck (verdict control on each row, clamped text). (Changed
+   by the researcher on 2026-12-07: the deck first held the whole sample.)
 2. **Other-code chips on a card.** Codes the researcher applied, plus any code Jev scored at or
    above that code's threshold in a sample, find-more or bulk run. Chips look the same
    whoever applied them (no "Jev" mark, decided: it adds clutter). Removing a chip records a

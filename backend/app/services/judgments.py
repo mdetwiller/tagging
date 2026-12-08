@@ -509,7 +509,7 @@ def review(db: Session, db_c: Session, code_id: int) -> dict:
     facilitator_ids = sorted(facilitator_at, key=lambda h: facilitator_at[h], reverse=True)
     find_more_ids = list(dict.fromkeys(hid for _, hid, _ in search_rows))
     deck_ids = _deck(code, this_code, sample_ids, find_more_ids, facilitator_at, sample_run_id)
-    deck_below_ids = _deck_below(code, this_code, find_more_ids, set(deck_ids), facilitator_at)
+    deck_below_ids = _deck_below(code, this_code, [*sample_ids, *find_more_ids], set(deck_ids), facilitator_at)
     listed = list(dict.fromkeys(found_ids + below_ids + random_ids + facilitator_ids + deck_ids + deck_below_ids))
     row = row_builder(db, db_c, code, this_code, listed, source, facilitator_at)
 
@@ -535,7 +535,7 @@ def _deck(
     facilitator_at: dict[int, object],
     sample_run_id: int | None,
 ) -> list[int]:
-    """The review deck: the current sample plus find-more highlights Jev scored at or above the
+    """The review deck: current-sample and find-more highlights Jev scored at or above the
     threshold, facilitator turns left out. One shuffle of the sorted ids, seeded by the sample
     run id, then split into unjudged and judged keeping that order, so a verdict moves only the
     judged card and the order never reveals how a highlight got into the deck."""
@@ -543,7 +543,7 @@ def _deck(
         p = this_code.get((code.id, h), Latest()).ai_probability
         return p is not None and p >= code.threshold
 
-    ids = set(sample_ids) | {h for h in find_more_ids if ai_yes(h)}
+    ids = {h for h in (*sample_ids, *find_more_ids) if ai_yes(h)}
     ids -= facilitator_at.keys()
     judged = {h for h in ids if this_code.get((code.id, h), Latest()).human is not None}
     order = sorted(ids)
@@ -554,15 +554,15 @@ def _deck(
 def _deck_below(
     code: Code,
     this_code: dict[tuple[int, int], Latest],
-    find_more_ids: list[int],
+    candidate_ids: list[int],
     deck: set[int],
     facilitator_at: dict[int, object],
 ) -> list[int]:
-    """Find-more highlights (scoped and random picks) Jev scored below the threshold or never
-    answered, whatever their verdict, so a judged one stays reachable; facilitator turns and deck
+    """Current-sample and find-more highlights (scoped and random picks) Jev scored below the
+    threshold or never answered, whatever their verdict, so a judged one stays reachable; facilitator turns and deck
     highlights left out. Highest score first, unanswered last, then by id."""
     def key(h: int) -> tuple[bool, float, int]:
         p = this_code.get((code.id, h), Latest()).ai_probability
         return (p is None, -(p or 0.0), h)
 
-    return sorted((h for h in find_more_ids if h not in deck and h not in facilitator_at), key=key)
+    return sorted({h for h in candidate_ids if h not in deck and h not in facilitator_at}, key=key)
