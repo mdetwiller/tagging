@@ -83,6 +83,7 @@ export default function CodeList({ codebook, selectedCodeId, onSelect, onEdited,
 
   return (
     <section className="panel codes">
+      <h2>Topic list</h2>
       <div className="cl-bar" role="progressbar" aria-valuemin={0} aria-valuemax={active.length} aria-valuenow={finished.length}>
         <div style={{ width: `${percentDone}%` }} />
       </div>
