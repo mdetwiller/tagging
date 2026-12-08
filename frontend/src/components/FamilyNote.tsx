@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorDetail, errorStatus } from "../lib/api";
 import { scopedKey } from "../lib/storage";
 import type { FamilyNote as FamilyNoteData } from "../lib/types";
@@ -56,7 +56,6 @@ function formatTime(iso: string): string {
  * both edit the same note: it is fetched each time it opens and on focus, and a save names
  * the version it was based on, so the backend refuses (409) to overwrite a newer note. */
 export default function FamilyNote({ codeId, open, onSaved }: Props) {
-  const inputId = useId();
   const [text, setText] = useState("");
   // The note as the backend last returned it; null until the first load succeeds.
   const [saved, setSaved] = useState<FamilyNoteData | null>(null);
@@ -167,13 +166,12 @@ export default function FamilyNote({ codeId, open, onSaved }: Props) {
 
   return (
     <div className="family-note" hidden={!open}>
-      <label htmlFor={inputId}>Possibly missing codes</label>
       <textarea
-        id={inputId}
+        aria-label="Notes for exploring after tagging"
         rows={4}
         value={text}
         disabled={saved === null}
-        placeholder={saved === null && !error ? "Loading…" : "Codes this family may be missing"}
+        placeholder={saved === null && !error ? "Loading…" : "Notes for exploring after tagging"}
         onChange={(e) => change(e.target.value)}
         onFocus={refreshIfClean}
         onBlur={save}
