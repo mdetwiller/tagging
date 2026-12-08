@@ -1311,6 +1311,29 @@ textarea.ch-def {
   margin-bottom: 10px;
 }
 
+.deck-source {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.deck-source-text {
+  font-size: 13px;
+  color: #6e7781;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.deck-source-text b {
+  font-weight: 600;
+  color: #444;
+}
+
+.deck-source-id {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
 .deck-text {
   font-size: 19px;
   line-height: 1.55;

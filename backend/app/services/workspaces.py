@@ -30,7 +30,7 @@ DEFAULT_NAMES = SharedNames()
 
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 CODE_LENGTH = 12
-CORTICO_VIEWS = ("highlight", "conversation", "project", "snippet", "guidequestion")
+CORTICO_VIEWS = ("highlight", "conversation", "project", "snippet", "guidequestion", "highlight_speaker")
 # The highlights file's own column names for fields that are never loaded.
 NOT_LOADED = ("user_id", "user_name", "secret", "highlight_share_id", "listen_count")
 REVIEW_STATUS = "ACCEPTED"
@@ -192,6 +192,42 @@ def load_cortico(admin_engine: Engine, data: dict) -> dict:
     return {"highlights": added["highlight"], "conversations": added["conversation"], "codes": added["cortico_code"]}
 
 
+def load_speakers(admin_engine: Engine, data: dict) -> dict:
+    """Loads a speakers file (scripts/fetch_speakers.py) into cortico.highlight_speaker, for
+    highlights already loaded, and rebuilds every tester's views so they can read it. A
+    highlight already there gets the file's values. Returns {"loaded", "skipped"}: skipped are
+    the file's highlights that load-cortico did not load."""
+    from sqlalchemy.dialects.postgresql import insert
+
+    names = _names()
+    table = models_cortico.HighlightSpeaker.__table__
+    with admin_engine.begin() as conn:
+        conn = conn.execution_options(schema_translate_map=names.schema_map(names.cortico))
+        table.create(conn, checkfirst=True)
+        known = set(conn.execute(select(models_cortico.Highlight.id)).scalars())
+        rows = [
+            {
+                "highlight_id": int(hid),
+                "speaker": entry.get("speaker"),
+                "speakers": ", ".join(entry.get("speakers") or []) or None,
+            }
+            for hid, entry in (data.get("highlights") or {}).items()
+            if int(hid) in known
+        ]
+        if rows:
+            statement = insert(table)
+            conn.execute(
+                statement.on_conflict_do_update(
+                    index_elements=[table.c.highlight_id],
+                    set_={"speaker": statement.excluded.speaker, "speakers": statement.excluded.speakers},
+                ),
+                rows,
+            )
+        conn.execute(text(f'GRANT SELECT ON "{names.cortico}".highlight_speaker TO "{names.app_role}"'))
+    rebuild_views(admin_engine)
+    return {"loaded": len(rows), "skipped": len(data.get("highlights") or {}) - len(rows)}
+
+
 def _cortico_highlights(admin_engine: Engine) -> list[tuple[int, str]]:
     with admin_engine.connect() as conn:
         rows = conn.execute(text(f'SELECT id, text FROM "{_names().cortico}".highlight ORDER BY id'))
@@ -244,6 +280,14 @@ def embed_highlights(admin_engine: Engine, client: embeddings.EmbeddingClient) -
 def _create_views(conn: Connection, schema: str, tester_id: int) -> None:
     names = _names()
     c, a, s = names.cortico, names.admin, check_schema_name(schema)
+    # Added after the first deployments, so a database loaded before it may lack the table.
+    # Plain SQL: execution_options would change this connection's schema map for the caller too.
+    conn.execute(
+        text(
+            f'CREATE TABLE IF NOT EXISTS "{c}".highlight_speaker '
+            "(highlight_id INTEGER PRIMARY KEY, speaker VARCHAR, speakers VARCHAR)"
+        )
+    )
     views = {
         "highlight": (
             f'SELECT h.* FROM "{c}".highlight h JOIN "{a}".tester_highlight th '
@@ -252,6 +296,9 @@ def _create_views(conn: Connection, schema: str, tester_id: int) -> None:
         "conversation": f'SELECT c.* FROM "{c}".conversation c WHERE c.id IN (SELECT conversation_id FROM "{s}".highlight)',
         "project": f'SELECT p.* FROM "{c}".project p WHERE p.id IN (SELECT project_id FROM "{s}".conversation)',
         "snippet": f'SELECT sn.* FROM "{c}".snippet sn WHERE sn.conversation_id IN (SELECT id FROM "{s}".conversation)',
+        "highlight_speaker": (
+            f'SELECT hs.* FROM "{c}".highlight_speaker hs WHERE hs.highlight_id IN (SELECT id FROM "{s}".highlight)'
+        ),
         # guidequestion has no conversation column to limit it by.
         "guidequestion": f'SELECT g.* FROM "{c}".guidequestion g',
     }

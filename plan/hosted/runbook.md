@@ -111,6 +111,30 @@ Expected: the rows added, including **908 highlights** and **37 conversations**.
 idempotent (a re-run adds 0 rows) and also grants `tagging_app` `SELECT` on the Cortico
 tables.
 
+### 3b. Speaker names: `fetch_speakers.py`, then `admin.py load-speakers`
+
+The export names who made each highlight, not who speaks in it. The speakers come from Cortico's
+`GET /v2/highlights/{id}/transcript` (free; it uses your Cortico key, `CORTICO_API_KEY` in the
+environment or `Tagging/.env`; never printed). Needs the main checkout's highlights file.
+
+```
+cd backend && .venv/bin/python scripts/fetch_speakers.py ../data/cortico/project_231_highlights.json --dry-run
+```
+
+Expected: `908 highlights; 0 already in …project_231_speakers.json; 908 requests (about 8 min).`
+Then the same command without `--dry-run`. It prints progress every 50 and writes
+`data/cortico/project_231_speakers.json` (gitignored) as it goes; if it stops, run it again and
+it asks only for the rest. Expected at the end: `Wrote …: N of 908 highlights have a speaker;
+M not found in Cortico.`
+
+```
+cd backend && .venv/bin/python scripts/admin.py load-speakers ../data/cortico/project_231_speakers.json
+```
+
+Needs `ADMIN_DATABASE_URL`. Expected: `Loaded speakers for 908 highlights (0 in the file aren't
+loaded); every tester's views are rebuilt.` Deck cards then show the speaker before the
+conversation title after a reload; a re-run replaces the stored values.
+
 ## 4. Embed the highlights: `admin.py embed-highlights` (Ask first: paid OpenAI call)
 
 Needs: `ADMIN_DATABASE_URL`, and `OPENAI_API_KEY` and `OPENAI_BASE_URL` exported in your

@@ -178,6 +178,8 @@ function outlierRow(o: ProposalOutlier): Row {
     highlight_id: o.highlight_id,
     conversation_id: null,
     project_id: null,
+    conversation_title: null,
+    speaker: null,
     text: o.text,
     ai_probability: o.current_p,
     human: o.human,

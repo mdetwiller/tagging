@@ -4,6 +4,7 @@ app's role. Both are read from the environment only.
 
   .venv/bin/python scripts/admin.py setup-db
   .venv/bin/python scripts/admin.py load-cortico ../data/cortico/project_231_highlights.json
+  .venv/bin/python scripts/admin.py load-speakers ../data/cortico/project_231_speakers.json
   .venv/bin/python scripts/admin.py embed-highlights            # estimate only
   .venv/bin/python scripts/admin.py embed-highlights --confirm  # paid OpenAI call
   .venv/bin/python scripts/admin.py add-tester --label "Tester A" --codebook FILE [--marks FILE] [--no-embed]
@@ -47,6 +48,14 @@ def _engine():
 
 def _read_json(path: str):
     return json.loads(Path(path).read_text())
+
+
+def load_speakers(args) -> None:
+    counts = workspaces.load_speakers(_engine(), _read_json(args.file))
+    print(
+        f"Loaded speakers for {counts['loaded']} highlights ({counts['skipped']} in the file aren't loaded); "
+        "every tester's views are rebuilt."
+    )
 
 
 def setup_db(args) -> None:
@@ -145,6 +154,9 @@ def main() -> int:
     p = sub.add_parser("load-cortico")
     p.add_argument("file")
     p.set_defaults(run=load_cortico)
+    p = sub.add_parser("load-speakers")
+    p.add_argument("file")
+    p.set_defaults(run=load_speakers)
     p = sub.add_parser("embed-highlights")
     p.add_argument("--confirm", action="store_true", help="make the paid OpenAI call")
     p.set_defaults(run=embed_highlights)

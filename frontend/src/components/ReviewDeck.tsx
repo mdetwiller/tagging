@@ -389,7 +389,16 @@ export default function ReviewDeck({
         id={`hl-${row.highlight_id}`}
         className={`deck-card${className}`}
       >
-        <div className="deck-num">#{row.highlight_id}</div>
+        <div className="deck-num deck-source">
+          {(row.speaker || row.conversation_title) && (
+            <span className="deck-source-text">
+              {row.speaker && <b>{row.speaker}</b>}
+              {row.speaker && row.conversation_title && " · "}
+              {row.conversation_title}
+            </span>
+          )}
+          <span className="deck-source-id">#{row.highlight_id}</span>
+        </div>
         <DeckText key={`text-${row.highlight_id}`} text={row.text} />
         <OtherCodes
           key={`codes-${row.highlight_id}`}
