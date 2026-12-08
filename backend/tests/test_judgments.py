@@ -463,14 +463,16 @@ def _deck_setup(db, codes, highlights) -> dict:
     return {"code": a, "sample": sample, "h": h}
 
 
-def test_deck_merges_sample_and_find_more_yes(client, db, codes, highlights):
+def test_deck_holds_only_highlights_at_or_above_threshold(client, db, codes, highlights):
     s = _deck_setup(db, codes, highlights)
     h = s["h"]
     try:
         body = client.get(f"/codes/{s['code']}/review").json()
     finally:
         judgments.set_facilitator(db, [h[7]], False)
-    assert sorted(_ids(body["deck"])) == sorted([h[0], h[1], h[3], h[6]])
+    # The sample's h1 (p 0.2) is below the threshold, so it is in deck_below, not the deck.
+    assert sorted(_ids(body["deck"])) == sorted([h[0], h[3], h[6]])
+    assert h[1] in _ids(body["deck_below"])
     # Existing sections are unchanged.
     assert _ids(body["below_threshold"]) == [h[5]]
     assert set(body["deck"][0]) == set(body["found"][0])
@@ -484,9 +486,9 @@ def test_deck_unjudged_first(client, db, codes, highlights):
         deck = client.get(f"/codes/{s['code']}/review").json()["deck"]
     finally:
         judgments.set_facilitator(db, [h[7]], False)
-    assert sorted(_ids(deck[:2])) == sorted([h[1], h[3]])
-    assert sorted(_ids(deck[2:])) == sorted([h[0], h[6]])
-    assert all(r["human"] is None for r in deck[:2]) and all(r["human"] == "not_applied" for r in deck[2:])
+    assert _ids(deck[:1]) == [h[3]]
+    assert sorted(_ids(deck[1:])) == sorted([h[0], h[6]])
+    assert deck[0]["human"] is None and all(r["human"] == "not_applied" for r in deck[1:])
 
 
 def test_deck_order_stable(client, db, codes, highlights):
@@ -496,7 +498,7 @@ def test_deck_order_stable(client, db, codes, highlights):
         second = _ids(client.get(f"/codes/{s['code']}/review").json()["deck"])
     finally:
         judgments.set_facilitator(db, [s["h"][7]], False)
-    assert first == second and len(first) == 4
+    assert first == second and len(first) == 3
 
 
 def test_deck_without_runs_is_empty(client, codes):
@@ -512,8 +514,8 @@ def test_deck_below_keeps_judged_and_random_picks(client, db, codes, highlights)
         body = client.get(f"/codes/{a}/review").json()
     finally:
         judgments.set_facilitator(db, [h[7]], False)
-    # Highest p first: h5 0.3, then the random pick h4 0.1.
-    assert _ids(body["deck_below"]) == [h[5], h[4]]
+    # Highest p first: h5 0.3, the sample's h1 0.2, then the random pick h4 0.1.
+    assert _ids(body["deck_below"]) == [h[5], h[1], h[4]]
     assert body["deck_below"][0]["human"] == "applied"
     assert not set(_ids(body["deck"])) & set(_ids(body["deck_below"]))
 
@@ -530,10 +532,19 @@ def test_deck_below_unanswered_last(client, db, codes, highlights):
 
 def test_deck_unjudged_keep_order_after_verdict(client, db, codes, highlights):
     a, hl = codes["A"], highlights
-    _sample_run(db, [(hl[i], {a: 0.2 + i / 100}) for i in range(12)])
+    _sample_run(db, [(hl[i], {a: 0.6 + i / 100}) for i in range(12)])
     before = _ids(client.get(f"/codes/{a}/review").json()["deck"])
     judged = before[3]
     judgments.judge(db, a, [judged], True)
     after = _ids(client.get(f"/codes/{a}/review").json()["deck"])
     assert after[:-1] == [x for x in before if x != judged]
     assert after[-1] == judged
+
+
+def test_deck_threshold_edge(client, db, codes, highlights):
+    """A sample highlight scored exactly at the threshold is a card; just below it is not."""
+    a, hl, h = codes["A"], highlights, [x[0] for x in highlights]
+    _sample_run(db, [(hl[0], {a: 0.5}), (hl[1], {a: 0.49})])
+    body = client.get(f"/codes/{a}/review").json()
+    assert _ids(body["deck"]) == [h[0]]
+    assert h[1] in _ids(body["deck_below"])
