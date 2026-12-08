@@ -56,25 +56,29 @@ function isEditable(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
-/** The highlight text, scrolling inside a fixed height; the hint shows only on overflow. Keyed
- * by highlight, so the scroll position and measurement start fresh per card. */
+/** The highlight text, scrolling inside a fixed height; the hint shows while there is more text
+ * below the visible part. Keyed by highlight, so the scroll position and measurement start fresh
+ * per card. */
 function DeckText({ text }: { text: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [overflows, setOverflows] = useState(false);
+  const [moreBelow, setMoreBelow] = useState(false);
+  const measure = () => {
+    const el = ref.current;
+    if (el) setMoreBelow(el.scrollTop + el.clientHeight < el.scrollHeight - 2);
+  };
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 2);
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
   }, [text]);
   return (
     <>
-      <div ref={ref} className="deck-text">
+      <div ref={ref} className="deck-text" onScroll={measure}>
         {text}
       </div>
-      {overflows && <div className="deck-scrollhint">Scroll for the rest of this highlight ↓</div>}
+      {moreBelow && <div className="deck-scrollhint">Scroll for the rest of this highlight ↓</div>}
     </>
   );
 }

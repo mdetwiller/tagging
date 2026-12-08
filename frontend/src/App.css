@@ -457,8 +457,33 @@ button.link:disabled {
   color: #2d6a3c;
 }
 
-.pp-kappa {
+.hover-tip {
+  position: relative;
+  display: inline-block;
+}
+
+.hover-tip-trigger {
   cursor: help;
+}
+
+.hover-tip-bubble {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 20;
+  width: max-content;
+  max-width: 280px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: #222;
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: normal;
+}
+
+.hover-tip-bubble[hidden] {
+  display: none;
 }
 
 .pp-outlier-cols {

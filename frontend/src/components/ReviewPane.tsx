@@ -394,7 +394,7 @@ export default function ReviewPane({
             if (isOpen) setNoteMounted(true);
           }}
         >
-          <summary>Family notes: {family.name}</summary>
+          <summary>Early themes and questions</summary>
           {noteMounted && <FamilyNote codeId={family.id} open={noteOpen} />}
         </details>
       )}

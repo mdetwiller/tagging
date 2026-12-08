@@ -20,6 +20,7 @@ import type {
 import ClampText from "./ClampText";
 import OtherCodes from "./OtherCodes";
 import VerdictControl from "./VerdictControl";
+import HoverTip from "./HoverTip";
 
 /** The drift check started by "Check for drift", kept by App per code. */
 export type DriftState =
@@ -766,8 +767,10 @@ function ScoreResults({ status, summary }: { status: ScoreStatus; summary: Propo
             <div className="muted">Proposed</div>
             <div className="pp-big pp-big-proposed">{pct(after)}</div>
           </div>
-          <div className="muted pp-kappa" title={KAPPA_TIP}>
-            kappa {formatKappa(before?.kappa)} → {formatKappa(after?.kappa)} ⓘ
+          <div className="muted pp-kappa">
+            <HoverTip tip={KAPPA_TIP}>
+              kappa {formatKappa(before?.kappa)} → {formatKappa(after?.kappa)} ⓘ
+            </HoverTip>
           </div>
           <div className="muted pp-n">match on {after?.n ?? before?.n ?? 0} highlights you judged</div>
         </div>
