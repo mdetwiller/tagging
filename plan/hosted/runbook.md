@@ -264,25 +264,43 @@ commit reached `main`.
 
 ## 9. Add testers: `admin.py add-tester` (Ask first: paid OpenAI call; the code goes to a person)
 
-Needs: `ADMIN_DATABASE_URL`, the OpenAI keys as in step 4, and the Codestormer reconciled
-codebook. Run once per tester:
+Needs: `ADMIN_DATABASE_URL` set in your terminal (as for `load-cortico`), the OpenAI keys as in
+step 4 (found the same way, nothing to set), and a codebook file. Run it with the `backend/.venv`
+that has `psycopg` installed (`pip install -r requirements.txt` adds it).
+
+Which codebook: the project 231 testers start from the 10-topic codebook
+`data/topics/2026-12-07-project-231-10/topic_codebook.json` (Tester A's workspace records it as
+`topic_codebook.json`). `data/` is gitignored, so it exists only in the main checkout; from a
+worktree, give the main checkout's absolute path. Run once per tester, changing the label:
 
 ```
-cd backend && .venv/bin/python scripts/admin.py add-tester --label "<tester name>" --codebook ../../Codestormer/data/reconciled/reconciled_codebook.json
+cd backend && .venv/bin/python scripts/admin.py add-tester --label "Tester B" --codebook ../data/topics/2026-12-07-project-231-10/topic_codebook.json
 ```
+
+For a Codestormer codebook instead, pass `--codebook ../../Codestormer/data/reconciled/reconciled_codebook.json`.
 
 Optional: `--marks <file>` (a JSON list of `{"highlight_id": <id>}`, facilitator turns preset in
 the workspace), `--no-embed` (skip the code embedding; run `embed-codes --label` later, because
 Find more returns 409 until the codes are embedded).
 
-Expected: the access code, printed **once** (12 characters; only its hash is stored), then the
-code-embedding estimate (a few thousand tokens, a fraction of a cent) and the embedding. The code
-is printed before the embedding, so a failed embed loses nothing; recover with
-`embed-codes --label "<tester name>"`.
+Expected, in order:
+
+1. `Tester 'Tester B' is in schema t_tester_b.` The schema name is `t_` plus the label in
+   lower case, with each run of other characters as one underscore; a label (or one that maps to the same schema) already in use is refused.
+2. `Access code (shown once; only its hash is kept): <12 characters>`. Copy it now: it can't be
+   shown again.
+3. The code-embedding estimate (a few thousand tokens, a fraction of a cent) and the embedding.
+   The code is printed before the embedding, so a failed embed loses nothing; recover with
+   `embed-codes --label "Tester B"`.
+
+No backend restart or deploy is needed: the backend loads a new tester's code vectors the first
+time that tester needs them. All testers share one database pool, capped below the Supabase
+pooler's limit (see `EMAXCONNSESSION` under "Ongoing"), so more testers never open more
+connections; at most, pages slow down while several testers run Jev at once.
 
 Hand each code to its tester privately (a direct message or in person, never a shared
-channel), with the URL `https://<vercel-domain>`. Codes are not recoverable: a lost code needs
-`new-code` (see "Ongoing").
+channel), with the URL `https://tagging-alpha.vercel.app`. Codes are not recoverable: a lost
+code needs `new-code`, and a tester who should stop needs `disable-tester` (see "Ongoing").
 
 ## 10. End-to-end check on the live URLs (Ask first: paid Jev run)
 
