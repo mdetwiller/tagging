@@ -567,3 +567,27 @@ def test_admin_no_embed_then_embed_codes(ws, monkeypatch, tmp_path, capsys):
     assert "already has a current query embedding" in capsys.readouterr().out
     assert client.calls == 1
     embeddings.clear_cache()
+
+
+@needs_pg
+def test_tester_usage_reads_each_schema_and_the_app_role_can_ping(ws):
+    from app.models import ActivityPing
+    from app.services import usage
+
+    engine, _, _, app_engine = ws
+    workspaces.load_cortico(engine, _fixture("highlights_small.json"))
+    codebook = _fixture("reconciled_small.json")
+    tester_a, _ = workspaces.add_tester(engine, _label("a"), codebook, None)
+    tester_b, _ = workspaces.add_tester(engine, _label("b"), codebook, None)
+    _judge(engine, tester_a, "rc-child-a1", 9001, True)
+    with workspaces.use_schema(tester_a.schema_name), TaggingSession(bind=app_engine()) as db_t:
+        usage.record_ping(db_t, 60)
+        usage.record_ping(db_t, 30)
+        assert db_t.scalar(select(func.count(ActivityPing.id))) == 2
+
+    report = {t["label"]: t for t in workspaces.tester_usage(engine)}
+    a, b = report[tester_a.label], report[tester_b.label]
+    assert (a["judged"], a["active_seconds"], len(a["sessions"])) == (1, 90, 1)
+    assert a["last_seen_at"] is not None and a["finished_all_at"] is None
+    assert (b["judged"], b["active_seconds"], b["sessions"], b["last_seen_at"]) == (0, 0, [], None)
+    assert a["codes"] == b["codes"] > 0

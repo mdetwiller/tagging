@@ -14,6 +14,7 @@ app's role. Both are read from the environment only.
   .venv/bin/python scripts/admin.py migrate
   .venv/bin/python scripts/admin.py rebuild-views
   .venv/bin/python scripts/admin.py export-judgments --out FILE
+  .venv/bin/python scripts/admin.py usage [--sessions N]   # each tester's progress and active time
 
 --marks is a JSON list of {"highlight_id": <id>} (facilitator turns, preset in the workspace).
 add-tester embeds the imported codes' queries (paid, a few thousand tokens; it prints the
@@ -25,6 +26,7 @@ import argparse
 import json
 import os
 import sys
+from datetime import timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -147,6 +149,38 @@ def export_judgments(args) -> None:
     print(f"Wrote {rows} rows to {args.out}.")
 
 
+def _when(value) -> str:
+    """A stored time (naive UTC, or aware) in this machine's local time zone."""
+    if value is None:
+        return "never"
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone().strftime("%Y-%m-%d %H:%M %Z")
+
+
+def _duration(seconds: int) -> str:
+    minutes = round(seconds / 60)
+    return f"{minutes // 60} h {minutes % 60:02d} min" if minutes >= 60 else f"{minutes} min"
+
+
+def usage(args) -> None:
+    for t in workspaces.tester_usage(_engine()):
+        status = f", disabled {_when(t['disabled_at'])}" if t["disabled_at"] else ""
+        print(f"{t['label']} ({t['schema']}), added {_when(t['created_at'])}{status}")
+        print(f"  Judged: {t['judged']} highlight-code pairs ({t['verdicts']} verdicts), last {_when(t['last_verdict_at'])}")
+        finished = _when(t["finished_all_at"]) if t["finished_all_at"] else "not yet"
+        print(f"  Codes complete: {t['codes_complete']} of {t['codes']}; all finished: {finished}")
+        sessions = t["sessions"]
+        print(
+            f"  Active time: {_duration(t['active_seconds'])} over {len(sessions)} session{'' if len(sessions) == 1 else 's'}; "
+            f"last seen {_when(t['last_seen_at'])}"
+        )
+        print(f"  Jev runs: {t['jev_runs']}; notes: {t['notes']}")
+        for s in sessions[-args.sessions :] if args.sessions else []:
+            print(f"    {_when(s['start'])} to {_when(s['end'])}, active {_duration(s['active_seconds'])}")
+        print()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -175,6 +209,9 @@ def main() -> int:
     p = sub.add_parser("export-judgments")
     p.add_argument("--out", required=True)
     p.set_defaults(run=export_judgments)
+    p = sub.add_parser("usage")
+    p.add_argument("--sessions", type=int, default=10, help="most recent sessions to list per tester (0 for none)")
+    p.set_defaults(run=usage)
     args = parser.parse_args()
     try:
         args.run(args)

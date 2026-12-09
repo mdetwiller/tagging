@@ -104,6 +104,13 @@ export const api = {
   login: (code: string) =>
     request<{ token: string; tester: Tester }>("/session", { method: "POST", body: JSON.stringify({ code }) }),
   me: () => request<Tester>("/session/me"),
+  // keepalive, so the ping sent as the tab closes still arrives.
+  activity: (activeSeconds: number) =>
+    request<{ ok: boolean }>("/activity", {
+      method: "POST",
+      body: JSON.stringify({ active_seconds: activeSeconds }),
+      keepalive: true,
+    }),
   importCodebook: (file: File) => {
     const form = new FormData();
     form.append("file", file);

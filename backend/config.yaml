@@ -65,6 +65,10 @@ bulk:  # bulk tagging: one code asked about every highlight
   correction_warn_at: 5  # corrections on a bulk-tagged code before the flag turns to a warning
   page_size: 50  # highlights per page in the Tagged page's list of tagged highlights you haven't judged
 
+activity:  # active-time pings from the frontend (services/usage.py)
+  max_ping_seconds: 120  # a ping claiming more active seconds is cut to this
+  session_gap_minutes: 30  # pings further apart than this start a new session
+
 hosted:  # applies only when DATABASE_URL is set (one Postgres schema per tester)
   sample_size: 100  # replaces search.sample_size when hosted
   allowed_origins: ["http://localhost:5176", "https://tagging-alpha.vercel.app"]  # CORS origins when hosted

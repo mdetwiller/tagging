@@ -332,6 +332,7 @@ analyse.
 
 | Task | Command | Notes |
 |---|---|---|
+| See each tester's progress and active time | `cd backend && .venv/bin/python scripts/admin.py usage` (`--sessions N` lists the N most recent sessions per tester, 10 by default; `0` for none) | Per tester: highlight-code pairs judged, last verdict, codes complete out of the current codebook's active codes, when every code was finished (the newest completion, while all stay complete), active time, sessions and last seen, Jev runs and notes. Times print in this machine's time zone. Active time comes from `activity_ping` rows the frontend sends about once a minute while the tab is visible and was used in the last 2 minutes; pings more than `activity.session_gap_minutes` (30) apart start a new session. It counts only from the deploy that added the pings. |
 | Export everyone's verdicts | `cd backend && .venv/bin/python scripts/admin.py export-judgments --out <file.csv>` | Rebuilds `admin.all_judgments` first, prints the row count. Keep the file out of the repository. |
 | A tester lost their code | `cd backend && .venv/bin/python scripts/admin.py new-code --label "<tester name>"` | Prints a new code. The old code stops signing in, but **sign-ins already made stay valid** until their token expires (`hosted.token_ttl_hours`, 720). |
 | A code leaked | `cd backend && .venv/bin/python scripts/admin.py disable-tester --label "<tester name>"` | Ends every sign-in for that tester at the next request. Add a new tester if they should continue. |

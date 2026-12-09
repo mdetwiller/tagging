@@ -241,6 +241,18 @@ class CodeCompletion(Base):
     created_at = Column(DateTime, nullable=False, default=_now)
 
 
+class ActivityPing(Base):
+    """Append-only: one row per minute or so of active use, sent by the frontend while the tab
+    is visible and recently touched. Sessions are rebuilt from these rows (services/usage.py)."""
+
+    __tablename__ = "activity_ping"
+
+    id = Column(Integer, primary_key=True)
+    active_seconds = Column(Integer, nullable=False)
+    created_by = Column(Integer, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=_now, index=True)
+
+
 class EmbeddingBlob(Base):
     """Hosted mode's embedding vectors, one row per kind: "codes" in each tester schema,
     "highlights" in the shared cortico.embedding_blob. vectors is float32, row-major, one row

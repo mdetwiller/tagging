@@ -9,6 +9,10 @@ class SessionRequest(BaseModel):
     code: str = Field(max_length=200)
 
 
+class ActivityPingRequest(BaseModel):
+    active_seconds: int = Field(ge=1, le=3600)
+
+
 class CodeEdit(BaseModel):
     """Fields left out are unchanged. `parent_code_id: null` moves a code to the top level,
     so callers must check `model_fields_set` rather than None to see what was sent."""
