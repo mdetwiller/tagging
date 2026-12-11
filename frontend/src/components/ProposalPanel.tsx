@@ -439,7 +439,7 @@ function SuggestedProposal({
         notes.push("Agreement still uses the earlier calls, because what you accepted differs from what was tested.");
       const resample = accepted.resample;
       if (resample?.started)
-        notes.push(`Rerunning the sample's ${resample.highlights} unjudged highlights under the new wording.`);
+        notes.push(`Rerunning ${resample.highlights} highlights (the sample and the ones you've judged) under the new wording.`);
       else if (resample) notes.push(`The sample was not rerun: ${resample.reason}`);
       onNotice(notes.join(" "));
       await onDecided();

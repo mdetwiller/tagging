@@ -427,7 +427,7 @@ export default function CodeHeader({
                 disabled={busy || anyRunning}
                 title={
                   blockedTitle ??
-                  "Ask Jev about this code again on the sample's highlights, under the current definition. Your verdicts stay."
+                  "Ask Jev about this code again on the sample's highlights and every highlight you've judged for it, under the current definition. Your verdicts stay."
                 }
               >
                 Rerun sample

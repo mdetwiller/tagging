@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errorDetail } from "../lib/api";
+import { readDeckPosition, restoreDeckPosition, saveDeckPosition } from "../lib/deckPosition";
 import type { CodeOut, HistoryVerdict, Row } from "../lib/types";
 import { isVerdict, planAction, planOtherCode, verdictOf, type OtherCode, type Verdict, type VerdictAction } from "../lib/verdict";
 import ClampText from "./ClampText";
@@ -104,13 +105,14 @@ export default function ReviewDeck({
 }: Props) {
   // The queue of highlight ids: unjudged deck cards in the review's order, skipped cards
   // re-queued at the end, cards brought back from the Judged strip spliced in at `pos`.
-  const [order, setOrder] = useState<number[]>(() =>
-    deck.filter((r) => r.human === null).map((r) => r.highlight_id)
-  );
-  const [pos, setPos] = useState(0);
+  // Restored from where the deck was left (lib/deckPosition.ts), so coming back to the code
+  // reopens the same card.
+  const [restored] = useState(() => restoreDeckPosition(readDeckPosition(codeId), deck));
+  const [order, setOrder] = useState<number[]>(restored.order);
+  const [pos, setPos] = useState(restored.pos);
   // Positions shown before the current one, for Back.
-  const [trail, setTrail] = useState<number[]>([]);
-  const [advanced, setAdvanced] = useState(0);
+  const [trail, setTrail] = useState<number[]>(restored.trail);
+  const [advanced, setAdvanced] = useState(restored.advanced);
   const [pausing, setPausing] = useState(false);
   // The card sliding out after Next (a new object per Next, so each restarts the slide), and the
   // incoming card's start state.
@@ -127,7 +129,10 @@ export default function ReviewDeck({
   const verdictsInFlight = useRef(new Map<number, number>());
   const [error, setError] = useState<{ id: number; message: string } | null>(null);
   const [history, setHistory] = useState<Map<number, HistoryVerdict[]>>(new Map());
-  const [belowOpen, setBelowOpen] = useState(false);
+  const [belowOpen, setBelowOpen] = useState(restored.belowOpen);
+  useEffect(() => {
+    saveDeckPosition(codeId, { order, pos, trail, advanced, belowOpen });
+  }, [codeId, order, pos, trail, advanced, belowOpen]);
   const [findBusy, setFindBusy] = useState(false);
   const [findError, setFindError] = useState<string | null>(null);
 

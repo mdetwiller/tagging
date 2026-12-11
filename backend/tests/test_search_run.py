@@ -721,6 +721,32 @@ def test_post_rescore_in_background(emb_dir, codes, highlight_ids, monkeypatch, 
     assert str(a) not in overview["find_more"]
 
 
+def test_rerun_sample_also_asks_judged_highlights(emb_dir, codes, highlight_ids, monkeypatch, concurrency, sample_size):
+    from app.services import judgments
+
+    a = codes["A"]
+    client = FakeJev(lambda h, c: 0.9)
+    monkeypatch.setattr(search_run, "HttpJevClient", lambda: client)
+    with TestClient(app) as c:
+        first = c.post("/runs", json={}).json()["run_id"]
+        _finish(first)
+        with TaggingSession() as s:
+            sample = search_run.sample_highlight_ids(s, first, a)
+            outside = next(h for h in highlight_ids if h not in sample)
+            judgments.judge(s, a, [sample[0], outside], applied=True)
+        client.bodies.clear()
+        run_id = c.post("/runs", json={"code_id": a, "rescore_sample": True}).json()["run_id"]
+        _finish(run_id)
+    sent = [body["state"]["highlight"]["id"] for body in client.bodies]
+    assert sorted(sent) == sorted([*sample, outside])
+    assert all(set(body["questions"]) == {f"c{a}"} for body in client.bodies)
+    with TaggingSession() as s:
+        run = s.get(SearchRun, run_id)
+        assert run.summary["rescore_judged"] is True and "after_proposal" not in run.summary
+        # The judged highlight outside the sample gets a call but doesn't join the sample.
+        assert search_run.sample_highlight_ids(s, run_id, a) == sample
+
+
 # Fresh sample runs for one code
 
 
