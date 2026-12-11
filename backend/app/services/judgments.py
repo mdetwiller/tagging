@@ -242,44 +242,30 @@ def _asks_tested_question(db: Session, proposal: DriftProposal, code: Code) -> b
     return all(current[f] == proposed.get(f, base.get(f)) for f in QUESTION_FIELDS)
 
 
-def agreement_current_many(db: Session, codes: Iterable[Code]) -> dict[int, dict]:
-    """code_id -> {n, percent_match, kappa, skipped}: agreement on the current version. Each
-    non-facilitator highlight's latest human verdict for the code is paired with Jev's call
-    under the current version: the newest AI row written at or after the code's last change
-    (`bulk_unlock.last_change_at`; any AI row when there is none), else, when the newest
-    accepted proposal's finished test asked the question the code now reads
-    (`_asks_tested_question`) and the accept wrote no test calls, that test's answer to the
-    proposed question. Verdicts with
-    neither are counted in `skipped`. Jev yes is a probability at or above the code's current
-    threshold."""
+def current_calls_many(db: Session, codes: Iterable[Code], pairs: set[tuple[int, int]]) -> dict[tuple[int, int], float]:
+    """(code_id, highlight_id) -> Jev's saved probability under the code's current version, for
+    the given pairs: the newest AI row written at or after the code's last change
+    (`bulk_unlock.last_change_at`; any AI row when there is none), else, when the newest accepted
+    proposal's finished test asked the question the code now reads (`_asks_tested_question`)
+    and the accept wrote no test calls, that test's answer to the proposed question. Pairs with
+    neither are left out. Agreement on the current version and a proposal's Jev test (its
+    current side) both read these, so they always agree."""
     from .bulk_unlock import last_change_at
 
     codes = list(codes)
     ids = [c.id for c in codes]
-    if not ids:
+    if not ids or not pairs:
         return {}
-    facilitator = marks.facilitator_ids(db)
-    verdicts: dict[tuple[int, int], tuple[int, bool]] = {}
-    for row_id, code_id, hid, status in db.execute(
-        select(Coding.id, Coding.code_id, Coding.highlight_id, Coding.status).where(
-            Coding.code_id.in_(ids), Coding.is_ai_generated.is_(False)
-        )
-    ):
-        if hid in facilitator:
-            continue
-        if (code_id, hid) not in verdicts or row_id > verdicts[(code_id, hid)][0]:
-            verdicts[(code_id, hid)] = (row_id, status == "applied")
-
     changed = {cid: last_change_at(db, cid) for cid in ids}
     calls: dict[tuple[int, int], tuple[int, float]] = {}
-    hids = {hid for _, hid in verdicts}
+    hids = {hid for _, hid in pairs}
     if hids:
         for row_id, code_id, hid, p, created_at in db.execute(
             select(Coding.id, Coding.code_id, Coding.highlight_id, Coding.ai_probability, Coding.created_at).where(
                 Coding.code_id.in_(ids), Coding.is_ai_generated.is_(True), Coding.highlight_id.in_(hids)
             )
         ):
-            if p is None or (code_id, hid) not in verdicts:
+            if p is None or (code_id, hid) not in pairs:
                 continue
             since = changed[code_id]
             if since is not None and created_at < since:
@@ -310,12 +296,43 @@ def agreement_current_many(db: Session, codes: Iterable[Code]) -> dict[int, dict
                 answers.pop(hid, None)
         tested[code_id] = answers
 
+    out: dict[tuple[int, int], float] = {}
+    for pair in pairs:
+        call = calls.get(pair)
+        p = call[1] if call is not None else tested.get(pair[0], {}).get(pair[1])
+        if p is not None:
+            out[pair] = p
+    return out
+
+
+def agreement_current_many(db: Session, codes: Iterable[Code]) -> dict[int, dict]:
+    """code_id -> {n, percent_match, kappa, skipped}: agreement on the current version. Each
+    non-facilitator highlight's latest human verdict for the code is paired with Jev's saved
+    call under the current version (`current_calls_many`). Verdicts with none are counted in
+    `skipped`. Jev yes is a probability at or above the code's current threshold."""
+    codes = list(codes)
+    ids = [c.id for c in codes]
+    if not ids:
+        return {}
+    facilitator = marks.facilitator_ids(db)
+    verdicts: dict[tuple[int, int], tuple[int, bool]] = {}
+    for row_id, code_id, hid, status in db.execute(
+        select(Coding.id, Coding.code_id, Coding.highlight_id, Coding.status).where(
+            Coding.code_id.in_(ids), Coding.is_ai_generated.is_(False)
+        )
+    ):
+        if hid in facilitator:
+            continue
+        if (code_id, hid) not in verdicts or row_id > verdicts[(code_id, hid)][0]:
+            verdicts[(code_id, hid)] = (row_id, status == "applied")
+
+    saved = current_calls_many(db, codes, set(verdicts))
+
     pairs: dict[int, list[tuple[bool, bool]]] = {cid: [] for cid in ids}
     skipped = dict.fromkeys(ids, 0)
     thresholds = {c.id: c.threshold for c in codes}
     for (code_id, hid), (_, human) in verdicts.items():
-        call = calls.get((code_id, hid))
-        p = call[1] if call is not None else tested.get(code_id, {}).get(hid)
+        p = saved.get((code_id, hid))
         if p is None:
             skipped[code_id] += 1
         else:
