@@ -98,8 +98,10 @@ def test_rerun_skips_highlights_with_a_current_call(
                      ai_probability=0.8, status="suggested", created_by=101,
                      ai_metadata={"model": "jev-latest", "run_id": None, "question_instructions_hash": "x"}))
         s.commit()
-        targets = search_run._rerun_targets(s, a, judgments.latest_sample_run_id(s, a))
-    assert targets == sample[1:]
+        rescore_of = judgments.latest_sample_run_id(s, a)
+        assert search_run._rerun_targets(s, a, rescore_of, skip_current=True) == sample[1:]
+        # "Rerun sample" asks again regardless.
+        assert search_run._rerun_targets(s, a, rescore_of, skip_current=False) == sample
 
 
 def test_threshold_only_accept_starts_nothing(emb_dir, codes, highlight_ids, monkeypatch, concurrency, sample_size):  # noqa: F811

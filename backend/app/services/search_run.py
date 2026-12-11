@@ -214,9 +214,9 @@ def create_run(
     no other code's. With bulk, creates a bulk run for scope_code_id: no scope code, kind
     "bulk", the code in summary["code_id"]. With fresh_sample, creates a fresh sample run for
     the one code scope_code_id: no scope code, kind "sample", summary["code_id"] and no
-    rescore_of, so it too becomes that code's current sample only. With after_proposal too, the
-    rerun also asks every judged highlight of the code (`_rerun_targets`) and records the
-    accepted proposal's id."""
+    rescore_of, so it too becomes that code's current sample only. A rerun also asks every
+    judged highlight of the code (`_rerun_targets`); with after_proposal it records the accepted
+    proposal's id and leaves out highlights that already have a call on the new wording."""
     if bulk:
         summary = {"kind": BULK, "code_id": scope_code_id}
         scope_code_id = None
@@ -224,9 +224,9 @@ def create_run(
         summary = {"kind": SAMPLE, "code_id": scope_code_id}
         scope_code_id = None
     elif rescore_of is not None:
-        summary = {"kind": SAMPLE, "code_id": scope_code_id, "rescore_of": rescore_of}
+        summary = {"kind": SAMPLE, "code_id": scope_code_id, "rescore_of": rescore_of, "rescore_judged": True}
         if after_proposal is not None:
-            summary.update(rescore_judged=True, after_proposal=after_proposal)
+            summary["after_proposal"] = after_proposal
         scope_code_id = None
     else:
         summary = {"kind": run_kind(scope_code_id)}
@@ -532,7 +532,7 @@ def _rescore_sample(
         judging = _Judging(db_c, db_t, run_id, client, pool, [code], summarize, only_code_ids=[code])
         allowed = set(judging.all_ids)
         if flags.get("rescore_judged"):
-            targets = _rerun_targets(db_t, code, rescore_of)
+            targets = _rerun_targets(db_t, code, rescore_of, skip_current=flags.get("after_proposal") is not None)
         else:
             targets = sample_highlight_ids(db_t, rescore_of, code)
         sample = [h for h in targets if h in allowed]
@@ -819,24 +819,27 @@ def _judged_ids(db_t: Session, code_id: int) -> set[int]:
     return {hid for (_, hid), latest in latest_by_pair(db_t, [code_id]).items() if latest.human is not None}
 
 
-def _rerun_targets(db_t: Session, code_id: int, rescore_of: int) -> list[int]:
-    """What a rerun after an accept asks Jev about: the source sample in its order, then every
-    other highlight with a human verdict for the code, by id, so earlier verdicts (corrected
-    misses, "+ add code" tags) get a call on the new wording and count in agreement. Leaves out
-    facilitator turns and highlights that already have a call written since the code's last
-    change (an accept exactly as tested writes those)."""
+def _rerun_targets(db_t: Session, code_id: int, rescore_of: int, skip_current: bool) -> list[int]:
+    """What a sample rerun asks Jev about: the source sample in its order, then every other
+    highlight with a human verdict for the code, by id, so earlier verdicts (corrected misses,
+    "+ add code" tags) get a call on the current wording and count in agreement. Leaves out
+    facilitator turns; with skip_current (the rerun after an accept), also highlights that
+    already have a call written since the code's last change (an accept exactly as tested
+    writes those). "Rerun sample" asks again regardless, since that is its point."""
     from .bulk_unlock import last_change_at
 
     sample = sample_highlight_ids(db_t, rescore_of, code_id)
     in_sample = set(sample)
     ids = sample + sorted(h for h in _judged_ids(db_t, code_id) if h not in in_sample)
-    current = select(Coding.highlight_id).where(
-        Coding.code_id == code_id, Coding.is_ai_generated.is_(True), Coding.ai_probability.is_not(None)
-    )
-    since = last_change_at(db_t, code_id)
-    if since is not None:
-        current = current.where(Coding.created_at >= since)
-    skip = marks.facilitator_ids(db_t) | set(db_t.scalars(current))
+    skip = marks.facilitator_ids(db_t)
+    if skip_current:
+        current = select(Coding.highlight_id).where(
+            Coding.code_id == code_id, Coding.is_ai_generated.is_(True), Coding.ai_probability.is_not(None)
+        )
+        since = last_change_at(db_t, code_id)
+        if since is not None:
+            current = current.where(Coding.created_at >= since)
+        skip = skip | set(db_t.scalars(current))
     return [h for h in ids if h not in skip]
 
 
@@ -851,7 +854,7 @@ def start_rerun_after_accept(code_id: int, proposal_id: int) -> dict:
                 rescore_of = _check_can_rescore(db_t, code_id)
             except (RunConflict, ScopeCodeNotFound) as exc:
                 return {"started": False, "reason": str(exc)}
-            left = _rerun_targets(db_t, code_id, rescore_of)
+            left = _rerun_targets(db_t, code_id, rescore_of, skip_current=True)
             if not left:
                 return {
                     "started": False,
