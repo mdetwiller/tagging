@@ -761,11 +761,11 @@ function ScoreResults({ status, summary }: { status: ScoreStatus; summary: Propo
       {status === "running" && <p className="muted">Testing with Jev… {after?.n ?? 0} highlights scored so far.</p>}
       {(before || after) && status !== "running" && (
         <div className="pp-score">
-          <div>
+          <div title="Jev's saved scores on the current wording, the same ones the code's agreement uses">
             <div className="muted">Current</div>
             <div className="pp-big pp-big-current">{pct(before)}</div>
           </div>
-          <div>
+          <div title="Jev asked again with the proposed name, definition and rules">
             <div className="muted">Proposed</div>
             <div className="pp-big pp-big-proposed">{pct(after)}</div>
           </div>

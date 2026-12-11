@@ -515,3 +515,48 @@ def test_score_of_retired_code_is_409(db, setup):
     assert resp.status_code == 409 and "retired" in resp.json()["detail"]
     db.expire_all()
     assert db.get(DriftProposal, setup["proposal"]).score_status == "none"
+
+
+def _saved(db, setup, index: int, p: float) -> None:
+    """A saved Jev call for judged highlight `index` on the code's current version."""
+    db.add(
+        Coding(
+            code_id=setup["code"], highlight_id=setup["hids"][index], conversation_id=0, is_ai_generated=True,
+            ai_probability=p, status="suggested", created_by=get_config().user_id,
+        )
+    )
+    db.commit()
+
+
+def test_current_side_uses_saved_calls_and_asks_only_the_rest(db, setup):
+    # Highlight 2 is a saved miss (0.45, applied); Jev would answer 0.4 if asked again.
+    _saved(db, setup, 2, 0.45)
+    _saved(db, setup, 5, 0.52)  # a saved false yes Jev would now answer 0.3 to
+    client = FakeJev(_score_fn(setup))
+    proposal = _run_score(db, setup, client)
+    asked = {body["state"]["highlight"]["id"]: set(body["questions"]) for body in client.bodies}
+    hids = setup["hids"]
+    assert asked[hids[2]] == {"new"} and asked[hids[5]] == {"new"}
+    assert all(asked[hids[i]] == {"cur", "new"} for i in (0, 1, 3, 4, 6, 7))
+    rows = {r.highlight_id: r for r in db.scalars(select(ProposalScore).where(ProposalScore.proposal_id == proposal.id))}
+    assert (rows[hids[2]].current_p, rows[hids[2]].proposed_p) == (0.45, NEW[2])
+    assert (rows[hids[5]].current_p, rows[hids[5]].proposed_p) == (0.52, NEW[5])
+    # The current side agrees with agreement on the current version for those highlights.
+    saved = judgments.current_calls_many(db, [db.get(Code, setup["code"])], {(setup["code"], hids[5])})
+    assert saved == {(setup["code"], hids[5]): 0.52}
+    # Highlight 5 (not applied, saved 0.52) now counts as a disagreement before the change.
+    assert proposal.score_summary["before"]["n"] == 8
+
+
+def test_threshold_only_with_saved_calls_asks_nothing(db, setup):
+    proposal = db.get(DriftProposal, setup["proposal"])
+    proposal.proposed = {"threshold": 0.7}
+    db.commit()
+    for i, p in enumerate(CUR):
+        _saved(db, setup, i, p)
+    client = FakeJev(_score_fn(setup))
+    proposal = _run_score(db, setup, client)
+    assert client.bodies == []
+    assert proposal.score_status == "done"
+    rows = list(db.scalars(select(ProposalScore).where(ProposalScore.proposal_id == proposal.id)))
+    assert len(rows) == 8 and all(r.current_p == r.proposed_p for r in rows)

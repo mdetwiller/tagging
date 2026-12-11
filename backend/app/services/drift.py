@@ -558,11 +558,14 @@ class _Scoring:
 
 
 def score_proposal(db_c: Session, db_t: Session, proposal_id: int, client: JevClient) -> None:
-    """Asks Jev, for each highlight judged by a human for the proposal's code, the current
-    question (`cur`) and the proposed one (`new`), with the highlight left out of both
-    questions' examples. When the two texts are the same (a threshold-only proposal) only `cur`
-    is asked, and its probability is scored against both thresholds. Appends proposal_score rows and replaces score_summary; writes nothing
-    to `coding`. Failure rules match search_run._Judging. On any error the score is marked
+    """For each highlight judged by a human for the proposal's code, the current side is Jev's
+    saved call on the current version (`judgments.current_calls_many`, the one agreement on
+    the current version reads), and the proposed side asks Jev the proposed question (`new`),
+    with the highlight left out of its examples. Jev is asked the current question (`cur`) only
+    for a highlight with no saved call. When the two texts are the same (a threshold-only
+    proposal) the current probability is scored against both thresholds and Jev is asked only
+    where it has no saved call. Appends proposal_score rows and replaces score_summary; writes
+    nothing to `coding`. Failure rules match search_run._Judging. On any error the score is marked
     failed, rows already committed stay, and the error is re-raised."""
     scoring: _Scoring | None = None
     try:
@@ -578,27 +581,49 @@ def score_proposal(db_c: Session, db_t: Session, proposal_id: int, client: JevCl
             db_c.execute(select(Highlight.id, Highlight.text).where(Highlight.id.in_(list(judged)))).all()
         ) if judged else {}
         hids = sorted(h for h in judged if h in texts)
+        saved = {
+            hid: p for (_, hid), p in judgments.current_calls_many(db_t, [code], {(code.id, h) for h in hids}).items()
+        }
         config = get_config()
         size = max(1, config.search.jev_concurrency)
         failed_batches = 0
 
-        def body(hid: int) -> tuple[dict, list[str]]:
-            """The request and its question keys. When the proposal changes only the threshold
-            the two questions are the same text, so only `cur` is asked and serves both."""
+        def body(hid: int) -> tuple[dict | None, list[str]]:
+            """The request and its question keys, or (None, []) when nothing needs asking. `cur`
+            is asked only without a saved call; when the proposal changes only the threshold
+            the two questions are the same text, so `cur` serves both and `new` is never asked."""
             cur = search_run.code_instructions(db_t, code, texts, exclude_highlight=hid)
             new = search_run.code_instructions(db_t, code, texts, exclude_highlight=hid, override=proposed)
-            questions = [(CUR, cur)] if cur == new else [(CUR, cur), (NEW, new)]
+            questions = [] if hid in saved else [(CUR, cur)]
+            if cur != new:
+                questions.append((NEW, new))
+            if not questions:
+                return None, []
             keys = [k for k, _ in questions]
             return build_keyed_request({"id": hid, "text": texts[hid]}, questions, config.jev.model), keys
+
+        def record(hid: int, current_p: float | None, proposed_p: float | None) -> None:
+            db_t.add(
+                ProposalScore(
+                    proposal_id=proposal_id, highlight_id=hid, human=judged[hid],
+                    current_p=current_p, proposed_p=proposed_p,
+                )
+            )
+            scoring.add(judged[hid], current_p, proposed_p)
+            proposal.score_summary = scoring.summary()
+            db_t.commit()
 
         with ThreadPoolExecutor(max_workers=size) as pool:
             for start in range(0, len(hids), size):
                 batch = hids[start : start + size]
                 requests = [body(hid) for hid in batch]
-                futures = [pool.submit(client.judge, request) for request, _ in requests]
+                futures = [pool.submit(client.judge, request) if request is not None else None for request, _ in requests]
                 error: JevError | None = None
                 batch_failures = 0
                 for hid, (_, keys), future in zip(batch, requests, futures):
+                    if future is None:
+                        record(hid, saved[hid], saved[hid])
+                        continue
                     try:
                         response = future.result()
                     except JevError as exc:
@@ -610,21 +635,14 @@ def score_proposal(db_c: Session, db_t: Session, proposal_id: int, client: JevCl
                         continue
                     answers, missing = parse_keyed_noul(response, keys)
                     scoring.missing_answers += len(missing)
-                    current_p = answers.get(CUR)
+                    current_p = saved[hid] if hid in saved else answers.get(CUR)
                     proposed_p = answers.get(NEW) if NEW in keys else current_p
-                    db_t.add(
-                        ProposalScore(
-                            proposal_id=proposal_id, highlight_id=hid, human=judged[hid],
-                            current_p=current_p, proposed_p=proposed_p,
-                        )
-                    )
-                    scoring.add(judged[hid], current_p, proposed_p)
-                    proposal.score_summary = scoring.summary()
-                    db_t.commit()
+                    record(hid, current_p, proposed_p)
                 if batch_failures:
                     proposal.score_summary = scoring.summary()
                     db_t.commit()
-                failed_batches = failed_batches + 1 if batch_failures == len(batch) else 0
+                asked = sum(1 for f in futures if f is not None)
+                failed_batches = failed_batches + 1 if asked and batch_failures == asked else 0
                 if failed_batches >= search_run.MAX_CONSECUTIVE_FAILED_BATCHES:
                     raise error
 
