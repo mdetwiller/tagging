@@ -44,32 +44,62 @@ def _asked(run_id: int, code_id: int) -> set[int]:
         return set(s.scalars(select(Coding.highlight_id).where(Coding.run_id == run_id, Coding.code_id == code_id)))
 
 
-def test_definition_accept_reruns_sample_skipping_judged(
+def test_definition_accept_reruns_sample_and_judged(
     emb_dir, codes, highlight_ids, monkeypatch, concurrency, sample_size  # noqa: F811
 ):
     a = codes["A"]
-    monkeypatch.setattr(search_run, "HttpJevClient", lambda: FakeJev(lambda h, c: 0.9))
+    # Jev called every highlight a miss before the change and a yes after it.
+    calls = {"p": 0.1}
+    monkeypatch.setattr(search_run, "HttpJevClient", lambda: FakeJev(lambda h, c: calls["p"]))
     with TestClient(app) as c:
         first, sample = _sample(c, a)
-        judged = sample[:3]
+        outside = next(h for h in highlight_ids if h not in sample)
         with TaggingSession() as s:
-            judgments.judge(s, a, judged, applied=False)
+            judgments.judge(s, a, sample[:3], applied=True)  # corrected misses
+            judgments.judge(s, a, [outside], applied=True)  # tagged without a Jev call
+            before = judgments.agreement_current(s, a)
+        assert (before["n"], before["skipped"], before["percent_match"]) == (3, 1, 0.0)
+        calls["p"] = 0.9
         pid = _proposal(a, {"definition": "A sharper definition of A."})
         resp = c.post(f"/proposals/{pid}/accept", json={"parts": ["definition"]})
         assert resp.status_code == 200, resp.text
         resample = resp.json()["resample"]
         assert resample["started"] is True
-        assert resample["highlights"] == len(sample) - 3
+        assert resample["highlights"] == len(sample) + 1
         _finish(resample["run_id"])
         overview = c.get("/runs/overview").json()
     rerun = resample["run_id"]
-    assert _asked(rerun, a) == set(sample) - set(judged)
+    assert _asked(rerun, a) == set(sample) | {outside}
     with TaggingSession() as s:
         summary = s.get(SearchRun, rerun).summary
-        assert (summary["rescore_of"], summary["skip_judged"], summary["after_proposal"]) == (first, True, pid)
-        # The rerun stands for the whole sample, so judged highlights stay in the review.
+        assert (summary["rescore_of"], summary["rescore_judged"], summary["after_proposal"]) == (first, True, pid)
+        assert "skip_judged" not in summary
+        # The rerun stands for the sample; the judged highlight outside it doesn't join it.
         assert search_run.sample_highlight_ids(s, rerun, a) == sample
+        after = judgments.agreement_current(s, a)
+    # Every verdict now has a call on the new wording, the earlier corrections included.
+    assert (after["n"], after["skipped"], after["percent_match"]) == (4, 0, 1.0)
     assert overview["samples"][str(a)]["run_id"] == rerun
+
+
+def test_rerun_skips_highlights_with_a_current_call(
+    emb_dir, codes, highlight_ids, monkeypatch, concurrency, sample_size  # noqa: F811
+):
+    a = codes["A"]
+    monkeypatch.setattr(search_run, "HttpJevClient", lambda: FakeJev(lambda h, c: 0.9))
+    with TestClient(app) as c:
+        _, sample = _sample(c, a)
+        with TaggingSession() as s:
+            judgments.judge(s, a, sample[:2], applied=False)
+        assert c.patch(f"/codes/{a}", json={"definition": "Changed again."}).status_code == 200
+    with TaggingSession() as s:
+        # A call written after the change, as an accept exactly as tested writes.
+        s.add(Coding(code_id=a, highlight_id=sample[0], conversation_id=0, is_ai_generated=True,
+                     ai_probability=0.8, status="suggested", created_by=101,
+                     ai_metadata={"model": "jev-latest", "run_id": None, "question_instructions_hash": "x"}))
+        s.commit()
+        targets = search_run._rerun_targets(s, a, judgments.latest_sample_run_id(s, a))
+    assert targets == sample[1:]
 
 
 def test_threshold_only_accept_starts_nothing(emb_dir, codes, highlight_ids, monkeypatch, concurrency, sample_size):  # noqa: F811
@@ -108,7 +138,7 @@ def test_accept_saved_when_rerun_cannot_start(emb_dir, codes, highlight_ids, mon
     assert "already running" in body["resample"]["reason"]
 
 
-def test_no_rerun_when_every_sample_highlight_is_judged(
+def test_rerun_asks_judged_sample_highlights_too(
     emb_dir, codes, highlight_ids, monkeypatch, concurrency, sample_size  # noqa: F811
 ):
     a = codes["A"]
@@ -119,4 +149,24 @@ def test_no_rerun_when_every_sample_highlight_is_judged(
             judgments.judge(s, a, sample, applied=True)
         pid = _proposal(a, {"definition": "Everything judged."})
         resample = c.post(f"/proposals/{pid}/accept", json={"parts": ["definition"]}).json()["resample"]
-    assert resample == {"started": False, "reason": "Every highlight in the code's sample has a verdict."}
+        _finish(resample["run_id"])
+    assert resample["started"] is True and resample["highlights"] == len(sample)
+    assert _asked(resample["run_id"], a) == set(sample)
+
+
+def test_deck_keeps_its_order_after_a_rerun(
+    emb_dir, codes, highlight_ids, monkeypatch, concurrency, sample_size  # noqa: F811
+):
+    a = codes["A"]
+    monkeypatch.setattr(search_run, "HttpJevClient", lambda: FakeJev(lambda h, c: 0.9))
+    with TestClient(app) as c:
+        first, _ = _sample(c, a)
+        before = c.get(f"/codes/{a}/review").json()["deck"]
+        pid = _proposal(a, {"definition": "Same order please."})
+        resample = c.post(f"/proposals/{pid}/accept", json={"parts": ["definition"]}).json()["resample"]
+        _finish(resample["run_id"])
+        after = c.get(f"/codes/{a}/review").json()["deck"]
+        with TaggingSession() as s:
+            assert search_run.root_sample_run_id(s, resample["run_id"]) == first
+    assert len(before) > 1
+    assert [r["highlight_id"] for r in after] == [r["highlight_id"] for r in before]
