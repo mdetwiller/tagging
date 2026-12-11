@@ -114,12 +114,14 @@ export default function CodeList({ codebook, selectedCodeId, onSelect, onEdited,
   );
 }
 
-/** The count column: unlock dots while reviewing or ready, else a pill of highlights tagged. */
+/** The count column: unlock dots while reviewing, ready or out of date (being rejudged after a
+ * change), else a pill of highlights tagged. */
 function CountCell({ entry }: { entry: BulkOverviewEntry }) {
   const stage = stageOf(entry);
-  if (stage === "reviewing" || stage === "ready") {
+  if (stage === "reviewing" || stage === "ready" || stage === "out_of_date") {
     const steps = Math.max(entry.unlock.judged_since_refinement, entry.unlock.streak);
-    return <UnlockDots count={steps} ready={stage === "ready"} />;
+    const ready = stage === "ready" || (stage === "out_of_date" && entry.unlocked);
+    return <UnlockDots count={steps} ready={ready} />;
   }
   return <CountPill count={entry.tags} stage={stage} />;
 }
