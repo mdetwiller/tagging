@@ -117,6 +117,11 @@ class BulkConfig(BaseModel):
     page_size: int
 
 
+class ActivityConfig(BaseModel):
+    max_ping_seconds: int = 120
+    session_gap_minutes: int = 30
+
+
 class HostedConfig(BaseModel):
     sample_size: int = 100
     allowed_origins: list[str] = ["http://localhost:5176"]
@@ -139,6 +144,7 @@ class Config(BaseModel):
     topics: TopicsConfig
     bulk: BulkConfig
     hosted_settings: HostedConfig = HostedConfig()
+    activity: ActivityConfig = ActivityConfig()
     # Only DATABASE_URL makes the app hosted; TAGGING_TEST_PG_URL never does.
     database_url: str | None = None
 

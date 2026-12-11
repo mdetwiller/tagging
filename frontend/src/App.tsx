@@ -3,6 +3,7 @@ import { api, errorDetail, errorStatus, UNAUTHORIZED_EVENT } from "./lib/api";
 import { clearSignIn, readTester, readToken, saveSignIn, type Tester } from "./lib/storage";
 import type { BulkOverview, Codebook, CodeOut, DriftSpend, EmbeddingStatus, Proposal, RunOverview } from "./lib/types";
 import { useRun } from "./lib/useRun";
+import { useActivityPings } from "./lib/activity";
 import SetupPanel from "./components/SetupPanel";
 import RunControls from "./components/RunControls";
 import CodeList from "./components/CodeList";
@@ -77,6 +78,7 @@ interface WorkspaceProps {
 
 function Workspace({ tester, onSignOut }: WorkspaceProps) {
   const hosted = tester !== null;
+  useActivityPings(hosted);
   const [exportError, setExportError] = useState<string | null>(null);
   // undefined while loading; null when no codebook has been imported.
   const [codebook, setCodebook] = useState<Codebook | null | undefined>(undefined);

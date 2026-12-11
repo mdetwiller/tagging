@@ -21,7 +21,7 @@ from ..db import Base, CorticoBase, TaggingSession
 from ..models import EmbeddingBlob, _now
 from ..models_admin import AdminBase, CorticoCode, SharedNames, Tester, TesterHighlight
 from ..tenant import check_schema_name, use_schema
-from . import codebook_import, embeddings, marks
+from . import codebook_import, embeddings, marks, usage
 
 __all__ = ["use_schema"]
 
@@ -490,6 +490,27 @@ def rebuild_views(admin_engine: Engine) -> None:
             _create_views(conn, schema, tester_id)
             _grant_workspace(conn, schema)
         _rebuild_combined(conn)
+
+
+def tester_usage(admin_engine: Engine) -> list[dict]:
+    """Every tester, disabled ones included, oldest first: their admin row plus
+    usage.workspace_usage of their schema."""
+    with _admin_session(admin_engine) as db:
+        testers = list(db.scalars(select(Tester).order_by(Tester.id)))
+    report = []
+    for tester in testers:
+        with use_schema(tester.schema_name), TaggingSession(bind=admin_engine) as db_t:
+            stats = usage.workspace_usage(db_t)
+        report.append(
+            {
+                "label": tester.label,
+                "schema": tester.schema_name,
+                "created_at": tester.created_at,
+                "disabled_at": tester.disabled_at,
+                **stats,
+            }
+        )
+    return report
 
 
 # The researcher's combined view of every tester's human judgments.

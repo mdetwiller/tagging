@@ -9,7 +9,7 @@ from . import models  # noqa: F401  registers tables on Base
 from .auth import TenantMiddleware, session_secret
 from .config import get_config
 from .db import TaggingSession, create_tagging_tables, tagging_engine
-from .routers import bulk, codebook, drift, embeddings, export, review, runs, session
+from .routers import activity, bulk, codebook, drift, embeddings, export, review, runs, session
 from .services import workspaces
 from .services.drift import fail_orphaned_scores
 from .services.search_run import fail_orphaned_runs
@@ -62,6 +62,7 @@ app.include_router(review.router)
 app.include_router(export.router)
 app.include_router(drift.router)
 app.include_router(bulk.router)
+app.include_router(activity.router)
 
 
 @app.get("/health")
