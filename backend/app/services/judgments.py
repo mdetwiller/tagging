@@ -467,6 +467,7 @@ def row_builder(
     statuses = dict(
         db.execute(select(HighlightStatus.highlight_id, HighlightStatus.status).where(HighlightStatus.highlight_id.in_(listed))).all()
     )
+    call_sources = _call_sources(db, [this_code[(code_id, h)].ai_id for h in listed if (code_id, h) in this_code])
 
     def row(hid: int) -> dict:
         text, conversation_id = texts.get(hid, ("", None))
@@ -483,6 +484,7 @@ def row_builder(
             "final": latest.final(code.threshold),
             "status": statuses.get(hid, "not_started"),
             "source": source.get(hid),
+            "call_source": call_sources.get(latest.ai_id),
             "starred": hid in starred,
             "edge_case": hid in edge_cases,
             "facilitator": hid in facilitator_at,
@@ -490,6 +492,35 @@ def row_builder(
         }
 
     return row
+
+
+def _call_sources(db: Session, ai_ids: list[int]) -> dict[int, str]:
+    """AI row id -> what wrote Jev's call: "sample" (a sample run or rerun), "find_more" (a
+    find-more run, or an older all-codes run with no kind), "bulk", or "proposal" (no run: an
+    accepted proposal's test answers, or a rollback's)."""
+    ids = [i for i in ai_ids if i]
+    if not ids:
+        return {}
+    run_of = dict(db.execute(select(Coding.id, Coding.run_id).where(Coding.id.in_(ids))).all())
+    runs = {
+        run_id: (scope, summary or {})
+        for run_id, scope, summary in db.execute(
+            select(SearchRun.id, SearchRun.scope_code_id, SearchRun.summary).where(
+                SearchRun.id.in_({r for r in run_of.values() if r is not None})
+            )
+        )
+    }
+
+    def label(run_id: int | None) -> str:
+        if run_id is None:
+            return "proposal"
+        scope, summary = runs.get(run_id, (None, {}))
+        kind = summary.get("kind")
+        if kind in (search_run.SAMPLE, search_run.BULK):
+            return kind
+        return "find_more"
+
+    return {ai_id: label(run_id) for ai_id, run_id in run_of.items()}
 
 
 def review(db: Session, db_c: Session, code_id: int) -> dict:

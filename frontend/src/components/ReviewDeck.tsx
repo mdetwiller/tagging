@@ -3,6 +3,7 @@ import { api, errorDetail } from "../lib/api";
 import { readDeckPosition, restoreDeckPosition, saveDeckPosition } from "../lib/deckPosition";
 import type { CodeOut, HistoryVerdict, Row } from "../lib/types";
 import { isVerdict, planAction, planOtherCode, verdictOf, type OtherCode, type Verdict, type VerdictAction } from "../lib/verdict";
+import CallSourceTag from "./CallSource";
 import ClampText from "./ClampText";
 import OtherCodes from "./OtherCodes";
 import VerdictControl from "./VerdictControl";
@@ -422,7 +423,10 @@ export default function ReviewDeck({
             onChanged={changed}
             onAction={sliding ? () => {} : (action) => act(row.highlight_id, action)}
           />
-          <span className="deck-jev">{verdict ? jevLine(row, threshold) : "Jev’s score shows after your verdict"}</span>
+          <span className="deck-jev">
+            {verdict ? jevLine(row, threshold) : "Jev’s score shows after your verdict"}
+            {verdict && <CallSourceTag row={row} />}
+          </span>
         </div>
         {past && past.length > 1 && <div className="deck-history">{historyLine(past)}</div>}
         {error?.id === row.highlight_id && !sliding && <p className="error">{error.message}</p>}
@@ -534,6 +538,7 @@ export default function ReviewDeck({
                 <div className="deck-below-meta muted">
                   #{r.highlight_id}
                   {r.human !== null && ` · ${jevLine(r, threshold)}`}
+                  {r.human !== null && <CallSourceTag row={r} />}
                 </div>
                 <ClampText key={r.highlight_id} text={r.text} />
                 <OtherCodes row={r} codeId={codeId} activeCodes={otherCodes} onChanged={(row) => onRowChanged(row, null)} />

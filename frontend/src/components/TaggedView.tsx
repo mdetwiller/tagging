@@ -3,6 +3,7 @@ import { api, errorDetail } from "../lib/api";
 import { jevSaid, replaceRow, youSaid } from "../lib/rows";
 import type { BulkHighlightsPage, CodeOut, Row, SpotCheck } from "../lib/types";
 import { verdictOf, type VerdictAction } from "../lib/verdict";
+import CallSourceTag from "./CallSource";
 import ClampText from "./ClampText";
 import OtherCodes from "./OtherCodes";
 import VerdictControl from "./VerdictControl";
@@ -71,7 +72,7 @@ export function TaggedCorrections({ codeId, activeCodes, threshold, onRowChanged
       {rows?.map((row) => (
         <div key={row.highlight_id} className="correction-row">
           <div className="eyebrow">
-            You said: {youSaid(row)} · {jevSaid(row, threshold)}
+            You said: {youSaid(row)} · {jevSaid(row, threshold)} <CallSourceTag row={row} />
           </div>
           <div className="row-controls">
             <VerdictControl row={row} codeId={codeId} size="small" onChanged={changed} />
