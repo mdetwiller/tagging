@@ -528,7 +528,8 @@ def review(db: Session, db_c: Session, code_id: int) -> dict:
     # Newest mark first.
     facilitator_ids = sorted(facilitator_at, key=lambda h: facilitator_at[h], reverse=True)
     find_more_ids = list(dict.fromkeys(hid for _, hid, _ in search_rows))
-    deck_ids = _deck(code, this_code, sample_ids, find_more_ids, facilitator_at, sample_run_id)
+    deck_seed = search_run.root_sample_run_id(db, sample_run_id) if sample_run_id is not None else None
+    deck_ids = _deck(code, this_code, sample_ids, find_more_ids, facilitator_at, deck_seed)
     deck_below_ids = _deck_below(code, this_code, [*sample_ids, *find_more_ids], set(deck_ids), facilitator_at)
     listed = list(dict.fromkeys(found_ids + below_ids + random_ids + facilitator_ids + deck_ids + deck_below_ids))
     row = row_builder(db, db_c, code, this_code, listed, source, facilitator_at)
@@ -557,7 +558,7 @@ def _deck(
 ) -> list[int]:
     """The review deck: current-sample and find-more highlights Jev scored at or above the
     threshold, facilitator turns left out. One shuffle of the sorted ids, seeded by the sample
-    run id, then split into unjudged and judged keeping that order, so a verdict moves only the
+    run the current sample's reruns started from (so a rerun keeps the order), then split into unjudged and judged keeping that order, so a verdict moves only the
     judged card and the order never reveals how a highlight got into the deck."""
     def ai_yes(h: int) -> bool:
         p = this_code.get((code.id, h), Latest()).ai_probability
