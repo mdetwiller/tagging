@@ -161,6 +161,9 @@ export interface Row {
   /** Where the row came from: the sample run, a find-more similarity pick, or a find-more
    * random pick (sample wins). Null for a final yes from none of these. */
   source: RowSource | null;
+  /** What wrote Jev's newest call shown in `ai_probability`: the sample (or a rerun of it), a
+   * Find more run, the bulk run, or an accepted proposal's test. Null without a call. */
+  call_source: CallSource | null;
   /** Starred as a good example of this code; Jev always sees it as one that fits. */
   starred: boolean;
   /** Marked as a facilitator turn, for every code. */
@@ -171,6 +174,8 @@ export interface Row {
 }
 
 export type RowSource = "sample" | "search" | "random" | "bulk";
+
+export type CallSource = "sample" | "find_more" | "bulk" | "proposal";
 
 export interface ReviewData {
   code: { id: number; name: string; definition: string; threshold: number; status: CodeStatus };

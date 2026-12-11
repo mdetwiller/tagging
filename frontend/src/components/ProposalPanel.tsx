@@ -17,6 +17,7 @@ import type {
   Row,
   ScoreStatus,
 } from "../lib/types";
+import CallSourceTag from "./CallSource";
 import ClampText from "./ClampText";
 import OtherCodes from "./OtherCodes";
 import VerdictControl from "./VerdictControl";
@@ -186,6 +187,7 @@ function outlierRow(o: ProposalOutlier): Row {
     final: o.human === "applied",
     status: "completed",
     source: null,
+    call_source: null,
     starred: false,
     facilitator: false,
     edge_case: false,
@@ -483,7 +485,7 @@ function SuggestedProposal({
               {disRows.map((row) => (
                 <li key={row.highlight_id} className="pp-row">
                   <div className="eyebrow">
-                    You said: {youSaid(row)} · {jevScore(row.ai_probability)}
+                    You said: {youSaid(row)} · {jevScore(row.ai_probability)} <CallSourceTag row={row} />
                   </div>
                   <div className="row-controls">
                     <VerdictControl row={row} codeId={proposal.code_id} size="small" onChanged={rowChanged} />
