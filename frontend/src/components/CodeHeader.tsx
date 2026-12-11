@@ -427,7 +427,7 @@ export default function CodeHeader({
                 disabled={busy || anyRunning}
                 title={
                   blockedTitle ??
-                  "Ask Jev about this code again on the sample's highlights and every highlight you've judged for it, under the current definition. Your verdicts stay."
+                  "Ask Jev about this code again on the shared sample and every highlight you've judged for it, under the current definition. Your verdicts stay."
                 }
               >
                 Rerun sample
@@ -437,7 +437,7 @@ export default function CodeHeader({
                 className="btn-quiet"
                 onClick={() => act(() => onStartRun(code.id, false, true))}
                 disabled={busy || anyRunning}
-                title={blockedTitle ?? "Ask Jev about this code on a fresh random sample of highlights."}
+                title={blockedTitle ?? "Ask Jev about this code on the shared sample: the same highlights every code is sampled on."}
               >
                 Run sample
               </button>

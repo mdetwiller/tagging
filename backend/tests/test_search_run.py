@@ -360,14 +360,57 @@ def test_draw_sample_takes_all_when_snapshot_is_smaller():
     assert len(search_run.draw_sample(list(range(50)), 7, random.Random(0))) == 7
 
 
-def test_sample_is_fresh_each_run(codes, sessions, highlight_ids, concurrency, sample_size):
+def test_every_sample_uses_the_codebooks_pool(codes, sessions, highlight_ids, concurrency, sample_size):
+    a = codes["A"]
     client = FakeJev(lambda h, c: 0.0)
     db_c, db_t = sessions
-    for seed in (1, 2):
-        run_id = search_run.create_run(db_t, None)
-        search_run.run_search(db_c, db_t, run_id, client, random.Random(seed))
-    sent = [body["state"]["highlight"]["id"] for body in client.bodies]
-    assert sent[:12] != sent[12:]
+    first = search_run.create_run(db_t, None)
+    search_run.run_search(db_c, db_t, first, client, random.Random(1))
+    pool = search_run.run_highlight_ids(db_t, first)
+    assert len(pool) == 12 and search_run.pool_run_id(db_t) == first
+    # A later all-codes sample and a one-code sample, with other seeds, ask the same highlights.
+    again = search_run.create_run(db_t, None)
+    search_run.run_search(db_c, db_t, again, client, random.Random(2))
+    one = search_run.create_run(db_t, a, fresh_sample=True)
+    search_run.run_search(db_c, db_t, one, client, random.Random(3))
+    assert search_run.run_highlight_ids(db_t, again) == pool
+    assert search_run.run_highlight_ids(db_t, one) == pool
+    assert search_run.pool_run_id(db_t) == first
+
+
+def test_a_new_codebook_starts_a_new_pool(codes, sessions, highlight_ids, concurrency, sample_size):
+    client = FakeJev(lambda h, c: 0.0)
+    db_c, db_t = sessions
+    first = search_run.create_run(db_t, None)
+    search_run.run_search(db_c, db_t, first, client, random.Random(1))
+    db_t.add(Codebook(name="newer"))
+    db_t.commit()
+    assert search_run.pool_run_id(db_t) is None
+
+
+def test_rerun_moves_a_code_onto_the_pool(codes, sessions, highlight_ids, concurrency, sample_size):
+    """A code whose sample was drawn before the pool rule (its own fresh draw) reruns on the pool."""
+    a = codes["A"]
+    client = FakeJev(lambda h, c: 0.0)
+    db_c, db_t = sessions
+    pool_run = search_run.create_run(db_t, None)
+    search_run.run_search(db_c, db_t, pool_run, client, random.Random(1))
+    pool = search_run.run_highlight_ids(db_t, pool_run)
+    # The code's own earlier draw, as a one-code sample made before every sample used the pool.
+    own = search_run.create_run(db_t, a, fresh_sample=True)
+    elsewhere = [h for h in highlight_ids if h not in pool][:12]
+    for h in elsewhere:
+        db_t.add(Coding(code_id=a, highlight_id=h, conversation_id=1, status="suggested", is_ai_generated=True,
+                        ai_probability=0.1, created_by=101, run_id=own))
+    db_t.get(SearchRun, own).status = "done"
+    db_t.commit()
+    assert search_run.sample_highlight_ids(db_t, own, a) == elsewhere
+    rerun = search_run.create_run(db_t, a, rescore_of=own)
+    assert db_t.get(SearchRun, rerun).summary["pool_run"] == pool_run
+    search_run.run_search(db_c, db_t, rerun, client, random.Random(0))
+    assert set(search_run.run_highlight_ids(db_t, rerun)) == set(pool)
+    assert search_run.sample_highlight_ids(db_t, rerun, a) == pool
+    assert search_run.root_sample_run_id(db_t, rerun) == pool_run
 
 
 def test_sample_positives_and_few_skip_human_judged(codes, sessions, highlight_ids, concurrency, sample_size):

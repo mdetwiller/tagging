@@ -225,6 +225,9 @@ def create_run(
         scope_code_id = None
     elif rescore_of is not None:
         summary = {"kind": SAMPLE, "code_id": scope_code_id, "rescore_of": rescore_of, "rescore_judged": True}
+        pool = pool_run_id(db_t)
+        if pool is not None:
+            summary["pool_run"] = pool
         if after_proposal is not None:
             summary["after_proposal"] = after_proposal
         scope_code_id = None
@@ -402,8 +405,55 @@ def draw_sample(all_ids: list[int], size: int, rng: random.Random) -> list[int]:
     return rng.sample(all_ids, min(size, len(all_ids)))
 
 
+def pool_run_id(db_t: Session) -> int | None:
+    """The run that set the sample pool of the current codebook: the oldest sample run started
+    since the codebook was imported that drew its own highlights (no `rescore_of`) and has
+    answered any. None before that run, so a new codebook starts a new pool."""
+    from ..models import Codebook
+
+    imported_at = db_t.scalar(select(Codebook.imported_at).order_by(Codebook.id.desc()).limit(1))
+    if imported_at is None:
+        return None
+    runs = db_t.execute(
+        select(SearchRun.id, SearchRun.summary)
+        .where(SearchRun.scope_code_id.is_(None), SearchRun.started_at >= imported_at)
+        .order_by(SearchRun.id)
+    )
+    for run_id, summary in runs:
+        summary = summary or {}
+        if summary.get("kind") != SAMPLE or summary.get("rescore_of") is not None:
+            continue
+        if db_t.scalar(select(Coding.id).where(Coding.run_id == run_id, Coding.is_ai_generated.is_(True)).limit(1)):
+            return run_id
+    return None
+
+
+def run_highlight_ids(db_t: Session, run_id: int) -> list[int]:
+    """Every highlight a run's AI rows answered, for any code, in the order first answered."""
+    return list(
+        dict.fromkeys(
+            db_t.scalars(
+                select(Coding.highlight_id)
+                .where(Coding.run_id == run_id, Coding.is_ai_generated.is_(True))
+                .order_by(Coding.id)
+            )
+        )
+    )
+
+
+def _pool_or_draw(db_t: Session, all_ids: list[int], size: int, rng: random.Random) -> list[int]:
+    """Every sample asks about the same highlights: the pool, less what is no longer allowed
+    (facilitator turns); a fresh draw only before the pool exists."""
+    pool = pool_run_id(db_t)
+    if pool is None:
+        return draw_sample(all_ids, size, rng)
+    allowed = set(all_ids)
+    return [h for h in run_highlight_ids(db_t, pool) if h in allowed]
+
+
 def _sample(db_c: Session, db_t: Session, run_id: int, client: JevClient, rng: random.Random) -> None:
-    """Judges `search.sample_size` random highlights against every active code. Writes no
+    """Judges the sample pool (`_pool_or_draw`; the first run draws `search.sample_size` random
+    highlights and sets it) against every active code. Writes no
     run_highlight rows; the run's highlights are its AI coding rows. A code is listed in the
     summary only once Jev has answered for it."""
     cfg = get_config().search
@@ -425,7 +475,7 @@ def _sample(db_c: Session, db_t: Session, run_id: int, client: JevClient, rng: r
 
     with ThreadPoolExecutor(max_workers=max(1, cfg.jev_concurrency)) as pool:
         judging = _Judging(db_c, db_t, run_id, client, pool, [], summarize)
-        sample = draw_sample(judging.all_ids, cfg.sample_size, rng)
+        sample = _pool_or_draw(db_t, judging.all_ids, cfg.sample_size, rng)
         size = max(1, cfg.jev_concurrency)
         for start in range(0, len(sample), size):
             judging.judge_batch(sample[start : start + size])
@@ -435,8 +485,8 @@ def _sample(db_c: Session, db_t: Session, run_id: int, client: JevClient, rng: r
 def _code_sample(
     db_c: Session, db_t: Session, run_id: int, code_id: int, client: JevClient, rng: random.Random
 ) -> None:
-    """Judges a fresh draw of `search.sample_size` random highlights for one code only, complete
-    or not, so it becomes that code's current sample and leaves other codes' samples alone."""
+    """Judges the sample pool (`_pool_or_draw`) for one code only, complete or not, so it
+    becomes that code's current sample and leaves other codes' samples alone."""
     cfg = get_config().search
 
     def summarize(j: _Judging) -> dict:
@@ -457,7 +507,7 @@ def _code_sample(
 
     with ThreadPoolExecutor(max_workers=max(1, cfg.jev_concurrency)) as pool:
         judging = _Judging(db_c, db_t, run_id, client, pool, [code_id], summarize, only_code_ids=[code_id])
-        sample = draw_sample(judging.all_ids, cfg.sample_size, rng)
+        sample = _pool_or_draw(db_t, judging.all_ids, cfg.sample_size, rng)
         size = max(1, cfg.jev_concurrency)
         for start in range(0, len(sample), size):
             judging.judge_batch(sample[start : start + size])
@@ -465,11 +515,14 @@ def _code_sample(
 
 
 def root_sample_run_id(db_t: Session, run_id: int) -> int:
-    """The sample run a chain of reruns (`rescore_of`) started from; the run itself when it is
-    no rerun."""
+    """The deck's shuffle seed: the pool run for a rerun on the pool (`pool_run`), else the
+    sample run a chain of reruns (`rescore_of`) started from; the run itself when it is no
+    rerun."""
     seen = {run_id}
     while True:
         run = db_t.get(SearchRun, run_id)
+        if run is not None and (run.summary or {}).get("pool_run") is not None:
+            return run.summary["pool_run"]
         source = (run.summary or {}).get("rescore_of") if run is not None else None
         if source is None or source in seen:
             return run_id
@@ -483,6 +536,8 @@ def sample_highlight_ids(db_t: Session, run_id: int, code_id: int) -> list[int]:
     `skip_judged`) must, so those stay in the review, and one that also asked judged highlights
     outside the sample (`rescore_judged`) must not add them to it."""
     summary = (db_t.get(SearchRun, run_id).summary or {})
+    if summary.get("pool_run") is not None:
+        return run_highlight_ids(db_t, summary["pool_run"])
     if (summary.get("skip_judged") or summary.get("rescore_judged")) and summary.get("rescore_of") is not None:
         return sample_highlight_ids(db_t, summary["rescore_of"], code_id)
     return list(
@@ -507,7 +562,7 @@ def _rescore_sample(
     flags = {
         k: v
         for k, v in (db_t.get(SearchRun, run_id).summary or {}).items()
-        if k in ("skip_judged", "rescore_judged", "after_proposal")
+        if k in ("skip_judged", "rescore_judged", "after_proposal", "pool_run")
     }
 
     def summarize(j: _Judging) -> dict:
@@ -532,7 +587,9 @@ def _rescore_sample(
         judging = _Judging(db_c, db_t, run_id, client, pool, [code], summarize, only_code_ids=[code])
         allowed = set(judging.all_ids)
         if flags.get("rescore_judged"):
-            targets = _rerun_targets(db_t, code, rescore_of, skip_current=flags.get("after_proposal") is not None)
+            targets = _rerun_targets(
+                db_t, code, rescore_of, skip_current=flags.get("after_proposal") is not None, pool_run=flags.get("pool_run")
+            )
         else:
             targets = sample_highlight_ids(db_t, rescore_of, code)
         sample = [h for h in targets if h in allowed]
@@ -819,8 +876,12 @@ def _judged_ids(db_t: Session, code_id: int) -> set[int]:
     return {hid for (_, hid), latest in latest_by_pair(db_t, [code_id]).items() if latest.human is not None}
 
 
-def _rerun_targets(db_t: Session, code_id: int, rescore_of: int, skip_current: bool) -> list[int]:
-    """What a sample rerun asks Jev about: the source sample in its order, then every other
+def _rerun_targets(
+    db_t: Session, code_id: int, rescore_of: int, skip_current: bool, pool_run: int | None
+) -> list[int]:
+    """What a sample rerun asks Jev about: the sample pool (`pool_run`'s highlights, so a code
+    that drew its own sample moves onto the pool), or without one the source sample, in its
+    order; then every other
     highlight with a human verdict for the code, by id, so earlier verdicts (corrected misses,
     "+ add code" tags) get a call on the current wording and count in agreement. Leaves out
     facilitator turns; with skip_current (the rerun after an accept), also highlights that
@@ -828,7 +889,7 @@ def _rerun_targets(db_t: Session, code_id: int, rescore_of: int, skip_current: b
     writes those). "Rerun sample" asks again regardless, since that is its point."""
     from .bulk_unlock import last_change_at
 
-    sample = sample_highlight_ids(db_t, rescore_of, code_id)
+    sample = run_highlight_ids(db_t, pool_run) if pool_run is not None else sample_highlight_ids(db_t, rescore_of, code_id)
     in_sample = set(sample)
     ids = sample + sorted(h for h in _judged_ids(db_t, code_id) if h not in in_sample)
     skip = marks.facilitator_ids(db_t)
@@ -854,7 +915,7 @@ def start_rerun_after_accept(code_id: int, proposal_id: int) -> dict:
                 rescore_of = _check_can_rescore(db_t, code_id)
             except (RunConflict, ScopeCodeNotFound) as exc:
                 return {"started": False, "reason": str(exc)}
-            left = _rerun_targets(db_t, code_id, rescore_of, skip_current=True)
+            left = _rerun_targets(db_t, code_id, rescore_of, skip_current=True, pool_run=pool_run_id(db_t))
             if not left:
                 return {
                     "started": False,
