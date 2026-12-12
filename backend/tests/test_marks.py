@@ -175,7 +175,7 @@ def test_facilitator_turn_leaves_review_and_agreement_and_comes_back(client, db,
     db.expire_all()
     assert judgments.disagreements(db, a) == []
     assert disagree[0] not in drift._judged(db, a)
-    assert disagree[0] not in [hid for hid, _, _, _ in drift._judged_examples(db, db.get(Code, a), [])]
+    assert disagree[0] not in [hid for hid, *_ in drift._judged_examples(db, db.get(Code, a), [])]
     # Facilitator turns show in every code's review.
     other = client.get(f"/codes/{codes['B']}/review").json()
     assert [r["highlight_id"] for r in other["facilitator"]] == [disagree[0]]

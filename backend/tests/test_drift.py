@@ -11,7 +11,7 @@ from app.db import CorticoSession, TaggingSession
 from app.main import app
 from app.models import Code, Codebook, Coding, DriftProposal, SearchRun
 from app.models_cortico import Highlight
-from app.services import bulk_state, completion, drift, judgments, rules
+from app.services import bulk_state, completion, drift, judgments, marks, rules
 
 
 class FakeDriftClient:
@@ -551,3 +551,40 @@ def test_agreeing_edge_case_alone_drafts_nothing(db, codes, highlights):
     fake = FakeDriftClient()
     assert drift.draft(db, a, 5, fake) is None
     assert fake.calls == []
+
+
+STAR_TAG = "[starred by the researcher: a clear example]"
+
+
+def test_prompt_sends_starred_highlights_tagged(db, codes, highlights, monkeypatch):
+    a = codes["A"]
+    _ai(db, a, highlights[0], 0.1)
+    judgments.judge(db, a, [highlights[0][0]], False)  # agrees with Jev, oldest verdict
+    _ai(db, a, highlights[1], 0.9)
+    judgments.judge(db, a, [highlights[1][0]], True)  # the star, judged early
+    for h in highlights[2:5]:
+        _ai(db, a, h, 0.9)
+        judgments.judge(db, a, [h[0]], True)  # newer agreeing verdicts
+    _ai(db, a, highlights[5], 0.9)
+    judgments.judge(db, a, [highlights[5][0]], False)  # the disagreement
+    marks.write(db, marks.STAR, [highlights[1][0]], True, code_id=a)
+    db.commit()
+    monkeypatch.setattr(get_config().drift, "max_judged_examples", 2)
+    prompt = drift.build_prompt(db, db.get(Code, a))
+    lines = prompt.splitlines()
+    star_line = lines[lines.index(f"   Text: {highlights[1][2]}") - 1]
+    assert star_line.endswith(STAR_TAG) and "[DISAGREEMENT]" not in star_line
+    assert prompt.index(highlights[5][2]) < prompt.index(highlights[1][2])  # disagreements stay first
+    assert highlights[4][2] not in prompt  # the star takes the slot ahead of newer verdicts
+    assert prompt.split("## Judged highlights")[1].count(STAR_TAG) == 1
+
+
+def test_unstarred_highlight_loses_its_tag(db, codes, highlights):
+    a = codes["A"]
+    _ai(db, a, highlights[0], 0.9)
+    judgments.judge(db, a, [highlights[0][0]], True)
+    marks.write(db, marks.STAR, [highlights[0][0]], True, code_id=a)
+    db.commit()
+    marks.write(db, marks.STAR, [highlights[0][0]], False, code_id=a)
+    db.commit()
+    assert STAR_TAG not in drift.build_prompt(db, db.get(Code, a)).split("## Judged highlights")[1]
