@@ -30,6 +30,7 @@ MAX_TOPIC_LABELS = 20
 ESTIMATED_OUTPUT_TOKENS = 1000
 CORRECTIONS_HEADING = "Corrections since the bulk run (weigh these most):"
 EDGE_TAG = "[edge case: belongs, but borderline]"
+STAR_TAG = "[starred by the researcher: a clear example]"
 
 CHANGE_TYPES = ("narrow", "widen", "reframe", "threshold_only", "no_change")
 # The fields each change type may set; anything else the model returns is dropped.
@@ -159,24 +160,31 @@ def _base(db: Session, code: Code) -> dict:
 
 def _judged_examples(
     db: Session, code: Code, disagreeing: list[int]
-) -> list[tuple[int, str, float | None, bool]]:
-    """(highlight_id, human verdict, AI probability, edge case) for human-judged highlights,
-    disagreements first in the given order, then the newest other judgments, at most
-    max_judged_examples. An edge case is left out unless it disagrees."""
+) -> list[tuple[int, str, float | None, bool, bool]]:
+    """(highlight_id, human verdict, AI probability, edge case, starred) for human-judged
+    highlights: disagreements first in the given order, then starred highlights (newest star
+    first), then the newest other judgments, at most max_judged_examples. An edge case is left
+    out unless it disagrees."""
     facilitator = marks.facilitator_ids(db)
     edge = set(marks.edge_case_ids(db, code.id))
+    starred = marks.starred_ids(db, code.id)
     latest = {
         hid: l
         for (_, hid), l in judgments.latest_by_pair(db, [code.id]).items()
         if l.human is not None and hid not in facilitator
     }
     disagreeing_set = set(disagreeing)
+    star_first = [h for h in reversed(starred) if h in latest and h not in disagreeing_set]
+    star_set = set(starred)
     others = sorted(
-        (h for h in latest if h not in disagreeing_set and h not in edge), key=lambda h: -latest[h].human_id
+        (h for h in latest if h not in disagreeing_set and h not in edge and h not in star_set),
+        key=lambda h: -latest[h].human_id,
     )
-    ordered = [h for h in disagreeing if h in latest] + others
+    ordered = [h for h in disagreeing if h in latest] + star_first + others
     limit = get_config().drift.max_judged_examples
-    return [(h, latest[h].human, latest[h].ai_probability, h in edge) for h in ordered[:limit]]
+    return [
+        (h, latest[h].human, latest[h].ai_probability, h in edge, h in star_set) for h in ordered[:limit]
+    ]
 
 
 def _corrections_first(db: Session, code_id: int, disagreeing: list[int]) -> tuple[list[int], set[int]]:
@@ -207,7 +215,7 @@ def build_prompt(
     threshold_allowed = len(disagreeing) >= get_config().drift.min_disagreements_for_threshold
 
     def load_texts(s: Session) -> dict[int, str]:
-        ids = [h for h, _, _, _ in examples]
+        ids = [h for h, *_ in examples]
         return dict(s.execute(select(Highlight.id, Highlight.text).where(Highlight.id.in_(ids))).all()) if ids else {}
 
     if db_c is not None:
@@ -260,6 +268,8 @@ def build_prompt(
         "Corrections are verdicts the researcher gave after the tagger had tagged every highlight; weigh",
         f"them most. {EDGE_TAG} marks a highlight the researcher says belongs to the topic only just;",
         "an include rule covering its kind may fit.",
+        f"{STAR_TAG} marks a highlight the researcher picked as a clear example of the topic; a new",
+        "definition should still cover it.",
         "",
         "## Topic",
         f"Name: {code.name}",
@@ -279,7 +289,7 @@ def build_prompt(
         f"## Judged highlights ({len(disagreeing)} disagreements listed first)",
     ]
     disagreeing_set = set(disagreeing)
-    for i, (hid, human, p, edge) in enumerate(examples, 1):
+    for i, (hid, human, p, edge, star) in enumerate(examples, 1):
         if corrected and i == 1:
             lines.append(CORRECTIONS_HEADING)
         elif corrected and examples[i - 2][0] in corrected and hid not in corrected:
@@ -287,7 +297,7 @@ def build_prompt(
         verdict = "applies" if human == "applied" else "does not apply"
         prob = "none" if p is None else f"{p:.2f}"
         tag = " [DISAGREEMENT]" if hid in disagreeing_set else ""
-        flag = f" {EDGE_TAG}" if edge else ""
+        flag = (f" {EDGE_TAG}" if edge else "") + (f" {STAR_TAG}" if star else "")
         lines += [
             f"{i}.{tag} Researcher: {verdict}. Tagger probability: {prob}.{flag}",
             f"   Text: {texts.get(hid, '')}",
