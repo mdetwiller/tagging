@@ -91,9 +91,11 @@ class FamilyNoteRequest(BaseModel):
 
 class DriftRequest(BaseModel):
     """`session_judgments` is how many highlights the researcher judged for the code in the
-    review session that just ended; it is stored on the proposal."""
+    review session that just ended; it is stored on the proposal. `rewrite` asks for a topic
+    written fresh from the judged highlights ("Rewrite from examples")."""
 
     session_judgments: int = Field(ge=0)
+    rewrite: bool = False
 
 
 class ProposalValues(BaseModel):

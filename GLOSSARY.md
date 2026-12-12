@@ -35,8 +35,8 @@ disagreements and filed only by the researcher.
 _Avoid_: revision, suggestion, patch
 
 **Change type**:
-The kind of boundary move a drift proposal makes: narrow, widen, reframe, threshold only, or no
-change.
+The kind of boundary move a drift proposal makes: narrow, widen, reframe, threshold only, no
+change, or rewrite.
 
 **Narrow**:
 A change type under which fewer highlights count for the code.
@@ -47,6 +47,10 @@ A change type under which more highlights count for the code.
 **Reframe**:
 A change type that redraws the code on a different distinction instead of making it larger or
 smaller.
+
+**Rewrite**:
+A change type drafted only by "Rewrite from examples": a new name, definition and rules written
+from the researcher's verdicts without looking at the current ones.
 
 **Threshold only**:
 A change type that moves only the probability at or above which the tagger's call counts as yes.

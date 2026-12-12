@@ -18,7 +18,7 @@ GROUP_WINDOW = timedelta(seconds=1)
 MARK_WINDOW = timedelta(seconds=1)
 
 FIELD_LABELS = {"include": "include rule", "exclude": "exclude rule", "parent_code_id": "parent"}
-CHANGE_TYPE_LABELS = {"threshold_only": "Threshold only"}
+CHANGE_TYPE_LABELS = {"threshold_only": "Threshold only", "rewrite": "Rewrite"}
 # Proposal statuses whose accept wrote rows (a rolled-back proposal was accepted first).
 APPLIED_STATUSES = ("accepted", "rolled_back")
 

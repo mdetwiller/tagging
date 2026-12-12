@@ -33,6 +33,7 @@ EDGE_TAG = "[edge case: belongs, but borderline]"
 STAR_TAG = "[starred by the researcher: a clear example]"
 
 CHANGE_TYPES = ("narrow", "widen", "reframe", "threshold_only", "no_change")
+REWRITE = "rewrite"  # only "Rewrite from examples" (draft_rewrite) drafts this type
 # The fields each change type may set; anything else the model returns is dropped.
 CHANGE_FIELDS: dict[str, frozenset[str]] = {
     "narrow": frozenset({"definition", "include", "exclude"}),
@@ -40,6 +41,7 @@ CHANGE_FIELDS: dict[str, frozenset[str]] = {
     "reframe": frozenset({"name", "definition", "include", "exclude"}),
     "threshold_only": frozenset({"threshold"}),
     "no_change": frozenset(),
+    REWRITE: frozenset({"name", "definition", "include", "exclude"}),
 }
 
 OUTPUT_SCHEMA: dict = {
@@ -57,12 +59,32 @@ OUTPUT_SCHEMA: dict = {
     "additionalProperties": False,
 }
 
+REWRITE_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string"},
+        "definition": {"type": "string"},
+        "include": {"type": "array", "items": {"type": "string"}},
+        "exclude": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["name", "definition", "include", "exclude"],
+    "additionalProperties": False,
+}
+
 
 class CodeRetired(ValueError):
     pass
 
 
 class TokenCapReached(RuntimeError):
+    pass
+
+
+class ProposalOpen(RuntimeError):
+    pass
+
+
+class TooFewExamples(RuntimeError):
     pass
 
 
@@ -325,7 +347,7 @@ def _validate(db: Session, code: Code, base: dict, output: dict, n_disagreements
     type allows, pass validation and differ from `base`. A threshold change needs at least
     drift.min_disagreements_for_threshold disagreements."""
     change_type = output.get("change_type")
-    if change_type not in CHANGE_TYPES:
+    if change_type not in CHANGE_FIELDS:
         return None, {}
     allowed = set(CHANGE_FIELDS[change_type])
     if n_disagreements < get_config().drift.min_disagreements_for_threshold:
@@ -361,7 +383,8 @@ def _validate(db: Session, code: Code, base: dict, output: dict, n_disagreements
 
     for field in ("include", "exclude"):
         cleaned = _clean_rules(output.get(field))
-        if cleaned and cleaned != base[field]:
+        # A rewrite replaces the rules outright, so an empty list clears them.
+        if cleaned is not None and (cleaned or change_type == REWRITE) and cleaned != base[field]:
             proposed[field] = cleaned
     return change_type, proposed
 
@@ -384,7 +407,7 @@ def _waiting_no_change(db: Session, code_id: int, judged_count: int) -> DriftPro
         .order_by(DriftProposal.id.desc())
         .limit(1)
     ).first()
-    if newest is None or newest.status != "no_change":
+    if newest is None or newest.status != "no_change" or (newest.ai_metadata or {}).get("mode") == REWRITE:
         return None
     saved = (newest.ai_metadata or {}).get("judged_count")
     if not isinstance(saved, int) or judged_count >= saved + get_config().drift.redraft_after_judgments:
@@ -420,18 +443,34 @@ def draft(
     if today_tokens(db, now) + estimate_tokens(prompt) > config.daily_token_cap:
         raise TokenCapReached("Daily drift token limit reached")
 
-    created_at = (now or datetime.now()).astimezone(timezone.utc)
-    base = _base(db, code)
     metadata = {
         "model": config.model, "reasoning_effort": config.reasoning_effort, "prompt": prompt,
         "judged_count": judged_count,
     }
+    return _call_and_save(db, code, prompt, OUTPUT_SCHEMA, metadata, disagreeing, session_judgments, client, now)
+
+
+def _call_and_save(
+    db: Session,
+    code: Code,
+    prompt: str,
+    schema: dict,
+    metadata: dict,
+    disagreeing: list[int],
+    session_judgments: int,
+    client: DriftClient,
+    now: datetime | None,
+    rewrite: bool = False,
+) -> DriftProposal:
+    """Calls the model, validates its answer and saves the proposal (failed on a client error)."""
+    created_at = (now or datetime.now()).astimezone(timezone.utc)
+    base = _base(db, code)
     proposal = DriftProposal(
-        code_id=code_id, base=base, disagreements=disagreeing, session_judgments=session_judgments,
+        code_id=code.id, base=base, disagreements=disagreeing, session_judgments=session_judgments,
         created_at=created_at,
     )
     try:
-        output, input_tokens, output_tokens = client.propose(prompt, OUTPUT_SCHEMA)
+        output, input_tokens, output_tokens = client.propose(prompt, schema)
     except Exception as exc:  # noqa: BLE001  any client failure is recorded, then reported as 502
         proposal.status = "failed"
         proposal.proposed = {}
@@ -447,6 +486,10 @@ def draft(
         raise DraftFailed(proposal, str(exc)) from exc
 
     output = output if isinstance(output, dict) else {}
+    if rewrite:
+        output = {**output, "change_type": REWRITE}
+    elif output.get("change_type") == REWRITE:
+        output = {**output, "change_type": None}
     change_type, proposed = _validate(db, code, base, output, len(disagreeing))
     reason = output.get("reason")
     proposal.status = "suggested" if proposed else "no_change"
@@ -462,6 +505,116 @@ def draft(
     db.commit()
     db.refresh(proposal)
     return proposal
+
+
+def _rewrite_examples(db: Session, code: Code) -> list[tuple[int, bool, bool, bool]]:
+    """(highlight_id, applies, edge case, starred) for every judged highlight of the code, leaving
+    out facilitator turns: the yeses first (starred, newest star first, then newest verdict
+    first), then the nos (newest first), at most drift.rewrite_max_examples, split so the nos
+    keep at least a third of the slots when there are that many."""
+    judged = _judged(db, code.id)
+    latest = judgments.latest_by_pair(db, [code.id])
+    newest = lambda h: -latest[(code.id, h)].human_id  # noqa: E731
+    edge = set(marks.edge_case_ids(db, code.id))
+    starred = marks.starred_ids(db, code.id)
+    star_set = set(starred)
+    yes = [h for h in reversed(starred) if judged.get(h) == "applied"]
+    yes += sorted((h for h, v in judged.items() if v == "applied" and h not in star_set), key=newest)
+    no = sorted((h for h, v in judged.items() if v == "not_applied"), key=newest)
+    limit = get_config().drift.rewrite_max_examples
+    n_no = min(len(no), max(limit // 3, limit - len(yes)))
+    n_yes = min(len(yes), limit - n_no)
+    return [(h, True, h in edge, h in star_set) for h in yes[:n_yes]] + [
+        (h, False, False, False) for h in no[:n_no]
+    ]
+
+
+def build_rewrite_prompt(db: Session, code: Code, db_c: Session | None = None) -> str:
+    """Asks for a topic written fresh from the researcher's verdicts. The code's current name,
+    definition, rules and topic labels are left out on purpose, so the draft isn't anchored on them."""
+    examples = _rewrite_examples(db, code)
+    others = list(
+        db.scalars(
+            select(Code)
+            .where(Code.codebook_id == code.codebook_id, Code.status == "ACTIVE", Code.id != code.id)
+            .order_by(Code.display_order, Code.id)
+        )
+    )
+
+    def load_texts(s: Session) -> dict[int, str]:
+        ids = [h for h, *_ in examples]
+        return dict(s.execute(select(Highlight.id, Highlight.text).where(Highlight.id.in_(ids))).all()) if ids else {}
+
+    if db_c is not None:
+        texts = load_texts(db_c)
+    else:
+        with CorticoSession() as s:
+            texts = load_texts(s)
+
+    lines = [
+        "You write one topic for a topic codebook of recorded community conversations. A topic names",
+        "what people are talking about. A researcher has judged the highlights below: each one either",
+        "belongs to the topic or does not. Write the topic from these verdicts alone.",
+        "",
+        "Give it a short name (2 to 6 words) and a definition of 40 to 60 words, ideally in the codebook's",
+        "style (\"Use for ... This includes ...\"). The definition must cover the highlights that belong and",
+        "leave out the ones that don't. Name subjects in general terms; never describe or quote a particular",
+        f"highlight. Rules are a last resort: at most {PROPOSAL_MAX_RULES} include and {PROPOSAL_MAX_RULES} "
+        "exclude rules, each under 25",
+        "words and each covering a kind of highlight, not a case; return empty lists when the definition is",
+        "enough. A rule never names another topic. A highlight can belong to several topics, so a highlight",
+        "that also fits another topic below may still belong to this one; the name must differ from theirs.",
+        "",
+        f"{STAR_TAG} marks a highlight the researcher picked as a clear example; the definition must cover it.",
+        f"{EDGE_TAG} marks a highlight that belongs only just.",
+        "",
+        "## Other topics in the codebook",
+        "\n".join(f"- {o.name}: {o.definition}" for o in others) if others else "(none)",
+        "",
+        "## Highlights that belong",
+    ]
+    belong = [e for e in examples if e[1]]
+    rest = [e for e in examples if not e[1]]
+    for i, (hid, _, edge, star) in enumerate(belong, 1):
+        flag = (f" {EDGE_TAG}" if edge else "") + (f" {STAR_TAG}" if star else "")
+        lines.append(f"{i}.{flag} {texts.get(hid, '')}")
+    lines += ["", "## Highlights that do not belong"]
+    lines += [f"{i}. {texts.get(hid, '')}" for i, (hid, *_) in enumerate(rest, 1)] or ["(none)"]
+    return "\n".join(lines)
+
+
+def draft_rewrite(
+    db: Session, code_id: int, session_judgments: int, client: DriftClient, now: datetime | None = None
+) -> DriftProposal:
+    """"Rewrite from examples": a proposal whose name, definition and rules are written fresh from
+    the code's judged highlights, without the current ones. Refused while a proposal is open or
+    with fewer than drift.rewrite_min_yes judged yeses. Needs no disagreement."""
+    code = db.get(Code, code_id)
+    if code is None:
+        raise CodeNotFound(code_id)
+    if code.status == "RETIRED":
+        raise CodeRetired(f"Code {code_id} is retired.")
+    if _suggested(db, code_id) is not None:
+        raise ProposalOpen("Accept or reject the open proposal before rewriting.")
+    config = get_config().drift
+    judged = _judged(db, code_id)
+    yeses = sum(1 for v in judged.values() if v == "applied")
+    if yeses < config.rewrite_min_yes:
+        raise TooFewExamples(
+            f"Judge at least {config.rewrite_min_yes} highlights that fit before rewriting ({yeses} so far)."
+        )
+    prompt = build_rewrite_prompt(db, code)
+    if today_tokens(db, now) + estimate_tokens(prompt) > config.daily_token_cap:
+        raise TokenCapReached("Daily drift token limit reached")
+    metadata = {
+        "model": config.model, "reasoning_effort": config.reasoning_effort, "prompt": prompt,
+        "judged_count": len(judged), "mode": REWRITE,
+        "example_count": len(_rewrite_examples(db, code)),
+    }
+    return _call_and_save(
+        db, code, prompt, REWRITE_SCHEMA, metadata, judgments.disagreements(db, code_id), session_judgments,
+        client, now, rewrite=True,
+    )
 
 
 def stale_parts(db: Session, p: DriftProposal) -> list[str]:

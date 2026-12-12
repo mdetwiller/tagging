@@ -131,10 +131,10 @@ function Workspace({ tester, onSignOut }: WorkspaceProps) {
   // at most one in flight per code, so a double click can't draft twice. Its outcome shows in
   // that code's review view.
   const onSessionEnd = useCallback(
-    (codeId: number, judgments: number) => {
+    (codeId: number, judgments: number, rewrite = false) => {
       if (drafting.current.has(codeId)) return;
       drafting.current.add(codeId);
-      setDriftStates((prev) => ({ ...prev, [codeId]: { kind: "drafting" } }));
+      setDriftStates((prev) => ({ ...prev, [codeId]: { kind: "drafting", rewrite } }));
       const settle = (state: DriftState | null) =>
         setDriftStates((prev) => {
           const next = { ...prev };
@@ -143,7 +143,7 @@ function Workspace({ tester, onSignOut }: WorkspaceProps) {
           return next;
         });
       api
-        .drift(codeId, judgments)
+        .drift(codeId, judgments, rewrite)
         .then(
           (result) =>
             settle(

@@ -33,7 +33,7 @@ interface Props {
   /** Called after any judgment or status change, so the code list can refresh agreement. */
   onChanged: () => void;
   /** "Check for drift" (the header, the deck's pause and end cards): drafts a proposal from the session's verdicts. */
-  onSessionEnd: (codeId: number, judgments: number) => void;
+  onSessionEnd: (codeId: number, judgments: number, rewrite?: boolean) => void;
   /** This code's proposals, newest first; undefined until loaded. */
   proposals: Proposal[] | undefined;
   /** The drift check from this code's latest session end, if any. */
@@ -293,8 +293,8 @@ export default function ReviewPane({
     onChanged();
   }
 
-  function checkDrift() {
-    onSessionEnd(codeId, sessionIds(codeId).size);
+  function checkDrift(rewrite = false) {
+    onSessionEnd(codeId, sessionIds(codeId).size, rewrite);
     clearSession(codeId);
     setSessionCount(0);
   }
@@ -330,7 +330,8 @@ export default function ReviewPane({
           overview={overview}
           unlock={bulk.unlock}
           sessionCount={sessionCount}
-          onCheckDrift={checkDrift}
+          onCheckDrift={() => checkDrift()}
+          onRewrite={() => checkDrift(true)}
           onEdited={onEdited}
           run={run}
           bulkRun={liveBulk ?? bulk.run}
@@ -407,7 +408,7 @@ export default function ReviewPane({
           otherCodes={otherCodes}
           sessionCount={sessionCount}
           onRowChanged={rowChanged}
-          onCheckDrift={checkDrift}
+          onCheckDrift={() => checkDrift()}
           onFindMore={() => onStartRun(codeId)}
           findMoreBlocked={run?.status === "running" ? "Another run is running" : null}
         />
