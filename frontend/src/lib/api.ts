@@ -196,11 +196,12 @@ export const api = {
       body: JSON.stringify({ highlight_ids: highlightIds, facilitator }),
     }),
 
-  /** Drafts a drift proposal (a paid OpenAI call, capped per day), or returns the open one. */
-  drift: (codeId: number, sessionJudgments: number) =>
+  /** Drafts a drift proposal (a paid OpenAI call, capped per day), or returns the open one.
+   * `rewrite` writes the name, definition and rules fresh from the judged highlights. */
+  drift: (codeId: number, sessionJudgments: number, rewrite = false) =>
     request<DriftResult>(`/codes/${codeId}/drift`, {
       method: "POST",
-      body: JSON.stringify({ session_judgments: sessionJudgments }),
+      body: JSON.stringify({ session_judgments: sessionJudgments, rewrite }),
     }),
   proposals: (codeId: number) => request<Proposal[]>(`/codes/${codeId}/proposals`),
   driftSpend: () => request<DriftSpend>("/drift/spend"),

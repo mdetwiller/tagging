@@ -25,7 +25,7 @@ import HoverTip from "./HoverTip";
 
 /** The drift check started by "Check for drift", kept by App per code. */
 export type DriftState =
-  | { kind: "drafting" }
+  | { kind: "drafting"; rewrite: boolean }
   | { kind: "no_change"; reason: string }
   | { kind: "no_disagreement" }
   | { kind: "error"; message: string };
@@ -74,6 +74,7 @@ const CHANGE_LABELS: Record<ChangeType, string> = {
   reframe: "Reframe: redrawn on a different distinction",
   threshold_only: "Threshold only",
   no_change: "No change",
+  rewrite: "Rewrite: written fresh from your verdicts, not from the current definition",
 };
 
 const CHANGE_TITLES: Record<ChangeType, string> = {
@@ -82,6 +83,7 @@ const CHANGE_TITLES: Record<ChangeType, string> = {
   reframe: "Reframe",
   threshold_only: "Threshold only",
   no_change: "No change",
+  rewrite: "Rewrite",
 };
 
 function partsOf(p: Proposal): ProposalPart[] {
@@ -218,7 +220,9 @@ export default function ProposalPanel({ proposals, drift, stage, onUpdated, onRe
 
   return (
     <div className="proposal-slot">
-      {drift?.kind === "drafting" && <p className="muted">Checking this code for drift…</p>}
+      {drift?.kind === "drafting" && (
+        <p className="muted">{drift.rewrite ? "Rewriting this code from your judged highlights…" : "Checking this code for drift…"}</p>
+      )}
       {drift?.kind === "no_change" && (
         <p className="muted">
           The drift check proposed no change to this code{drift.reason ? `: ${drift.reason}` : "."}
@@ -474,7 +478,9 @@ function SuggestedProposal({
       </div>
       {!proposal.change_type && proposal.rationale && <p className="proposal-rationale">{proposal.rationale}</p>}
       <button className="link pp-dis-toggle" aria-expanded={disOpen} onClick={() => setDisOpen((o) => !o)} disabled={n === 0}>
-        Based on {n} disagreement{n === 1 ? "" : "s"} {disOpen ? "▴" : "▾"}
+        {proposal.ai_metadata?.mode === "rewrite" && `Written from ${proposal.ai_metadata.example_count ?? 0} judged highlights · `}
+        {proposal.ai_metadata?.mode === "rewrite" ? `${n} disagreement${n === 1 ? "" : "s"}` : `Based on ${n} disagreement${n === 1 ? "" : "s"}`}{" "}
+        {disOpen ? "▴" : "▾"}
       </button>
       {disOpen && (
         <div className="pp-dis">

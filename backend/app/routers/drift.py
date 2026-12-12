@@ -14,14 +14,19 @@ router = APIRouter(tags=["drift"])
 @router.post("/codes/{code_id}/drift")
 def draft(code_id: int, body: DriftRequest, db: Session = Depends(get_tagging_db)) -> dict:
     """Drafts a drift proposal from the code's disagreements (a paid OpenAI call, capped by
-    drift.daily_token_cap), or returns the code's open suggested proposal without a call."""
+    drift.daily_token_cap), or returns the code's open suggested proposal without a call. With
+    `rewrite`, drafts a fresh name, definition and rules from the judged highlights (409 while a
+    proposal is open or with too few judged yeses)."""
     try:
-        proposal = drift.draft(db, code_id, body.session_judgments, _LazyClient())
+        if body.rewrite:
+            proposal = drift.draft_rewrite(db, code_id, body.session_judgments, _LazyClient())
+        else:
+            proposal = drift.draft(db, code_id, body.session_judgments, _LazyClient())
     except drift.CodeNotFound as exc:
         raise HTTPException(status_code=404, detail=f"Code {code_id} does not exist.") from exc
     except drift.CodeRetired as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except drift.TokenCapReached as exc:
+    except (drift.TokenCapReached, drift.ProposalOpen, drift.TooFewExamples) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except drift.DraftFailed as exc:
         raise HTTPException(

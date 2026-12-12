@@ -78,6 +78,8 @@ class DriftConfig(BaseModel):
     timeout_seconds: float
     min_disagreements_for_threshold: int
     redraft_after_judgments: int
+    rewrite_min_yes: int = 5
+    rewrite_max_examples: int = 150
 
 
 class TopicsConfig(BaseModel):

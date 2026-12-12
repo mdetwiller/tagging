@@ -588,3 +588,108 @@ def test_unstarred_highlight_loses_its_tag(db, codes, highlights):
     marks.write(db, marks.STAR, [highlights[0][0]], False, code_id=a)
     db.commit()
     assert STAR_TAG not in drift.build_prompt(db, db.get(Code, a)).split("## Judged highlights")[1]
+
+
+def _rewrite_out(**fields) -> dict:
+    out = {"name": "Being heard by officials", "definition": "Use for talk about officials listening.", "include": [], "exclude": []}
+    out.update(fields)
+    return out
+
+
+def _judge_yeses(db, code_id: int, highlights, n: int) -> None:
+    """Highlights 0..n-1 judged yes, each agreeing with Jev (so there is no disagreement)."""
+    for h in highlights[:n]:
+        _ai(db, code_id, h, 0.9)
+        judgments.judge(db, code_id, [h[0]], True)
+
+
+def test_rewrite_needs_enough_yeses(db, codes, highlights):
+    a = codes["A"]
+    _judge_yeses(db, a, highlights, 4)
+    fake = FakeDriftClient(output=_rewrite_out())
+    with pytest.raises(drift.TooFewExamples, match="at least 5"):
+        drift.draft_rewrite(db, a, 0, fake)
+    assert fake.calls == [] and _count(db, a) == 0
+
+
+def test_rewrite_writes_fresh_from_verdicts(db, codes, highlights):
+    a = codes["A"]
+    rules.set_rules(db, a, ["An old include rule"], [], source="user")
+    _judge_yeses(db, a, highlights, 6)
+    _ai(db, a, highlights[6], 0.2)
+    judgments.judge(db, a, [highlights[6][0]], False)
+    marks.write(db, marks.STAR, [highlights[2][0]], True, code_id=a)
+    marks.write(db, marks.FACILITATOR, [highlights[5][0]], True)
+    db.commit()
+    try:
+        assert judgments.disagreements(db, a) == []  # a rewrite needs no disagreement
+        fake = FakeDriftClient(output=_rewrite_out())
+        proposal = drift.draft_rewrite(db, a, 2, fake)
+    finally:
+        marks.write(db, marks.FACILITATOR, [highlights[5][0]], False)
+        db.commit()
+
+    prompt, schema = fake.calls[0]
+    assert schema is drift.REWRITE_SCHEMA
+    code = db.get(Code, a)
+    for anchor in (code.name, code.definition, "An old include rule"):
+        assert anchor not in prompt
+    belong, not_belong = prompt.split("## Highlights that belong")[1].split("## Highlights that do not belong")
+    assert belong.index(highlights[2][2]) < belong.index(highlights[0][2])  # the star leads
+    assert STAR_TAG in belong.splitlines()[1]
+    assert highlights[5][2] not in prompt  # facilitator turns are left out
+    assert highlights[6][2] in not_belong
+    assert "Being consulted" in prompt  # the other topics stay, so the name doesn't collide
+
+    assert proposal.status == "suggested"
+    assert proposal.ai_metadata["change_type"] == "rewrite" and proposal.ai_metadata["mode"] == "rewrite"
+    assert proposal.ai_metadata["example_count"] == 6
+    assert proposal.proposed == {
+        "name": "Being heard by officials", "definition": "Use for talk about officials listening.", "include": [],
+    }
+    accepted = drift.accept(db, proposal.id, ["rules"])
+    assert accepted.status == "accepted"
+    assert rules.current_rules(db, a) == ([], [])  # a rewrite's empty rules clear the old ones
+
+
+def test_rewrite_refused_while_a_proposal_is_open(db, codes, highlights):
+    a = codes["A"]
+    _judge_yeses(db, a, highlights, 5)
+    drift.draft_rewrite(db, a, 0, FakeDriftClient(output=_rewrite_out()))
+    fake = FakeDriftClient(output=_rewrite_out())
+    with pytest.raises(drift.ProposalOpen):
+        drift.draft_rewrite(db, a, 0, fake)
+    assert fake.calls == []
+
+
+def test_rewrite_no_change_does_not_hold_back_a_drift_check(db, codes, highlights):
+    a = codes["A"]
+    _judge_yeses(db, a, highlights, 5)
+    code = db.get(Code, a)
+    same = drift.draft_rewrite(db, a, 0, FakeDriftClient(output=_rewrite_out(name=code.name, definition=code.definition)))
+    assert same.status == "no_change"
+    _ai(db, a, highlights[6], 0.9)
+    judgments.judge(db, a, [highlights[6][0]], False)
+    fake = FakeDriftClient()
+    assert drift.draft(db, a, 1, fake).status == "suggested"
+    assert len(fake.calls) == 1
+
+
+def test_ordinary_draft_cannot_answer_rewrite(db, codes, highlights):
+    a = codes["A"]
+    _disagree(db, a, highlights)
+    proposal = drift.draft(db, a, 1, FakeDriftClient(output=_out("rewrite", name="Other", definition="Changed.")))
+    assert proposal.status == "no_change" and proposal.proposed == {}
+
+
+def test_route_rewrite(client, db, codes, highlights):
+    a = codes["A"]
+    r = client.post(f"/codes/{a}/drift", json={"session_judgments": 0, "rewrite": True})
+    assert r.status_code == 409 and "at least 5" in r.json()["detail"]
+    _judge_yeses(db, a, highlights, 5)
+    client.fake.output = _rewrite_out()
+    r = client.post(f"/codes/{a}/drift", json={"session_judgments": 0, "rewrite": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["change_type"] == "rewrite"
+    r = client.post(f"/codes/{a}/drift", json={"session_judgments": 0, "rewrite": True})
+    assert r.status_code == 409 and "open proposal" in r.json()["detail"]

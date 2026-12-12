@@ -35,6 +35,8 @@ drift:
   timeout_seconds: 120  # per OpenAI call when drafting a proposal
   min_disagreements_for_threshold: 3  # fewer disagreements and a proposal may not change the threshold
   redraft_after_judgments: 5  # after a no-change answer, new verdicts on the code needed before drafting again
+  rewrite_min_yes: 5  # "Rewrite from examples" needs at least this many judged yeses (facilitator turns left out)
+  rewrite_max_examples: 150  # judged highlights a rewrite sends; the nos keep at least a third of them
 
 topics:  # scripts/suggest_topics.py
   read_model: gpt-6.2-sol  # reads every highlight in batches and gives each 1-3 topic labels

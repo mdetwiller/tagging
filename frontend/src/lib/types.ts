@@ -234,7 +234,7 @@ export interface CodeValues {
 export type ProposalStatus = "suggested" | "accepted" | "dismissed" | "rolled_back" | "no_change" | "failed";
 export type ScoreStatus = "none" | "running" | "done" | "failed";
 /** The one kind of boundary move a drafted proposal makes. */
-export type ChangeType = "narrow" | "widen" | "reframe" | "threshold_only" | "no_change";
+export type ChangeType = "narrow" | "widen" | "reframe" | "threshold_only" | "no_change" | "rewrite";
 /** `rules` covers both the include and the exclude list. */
 export type ProposalPart = "name" | "definition" | "threshold" | "rules";
 
@@ -269,6 +269,10 @@ export interface ProposalAIMetadata {
   change_type?: ChangeType;
   /** Judged highlights for the code when drafted; a no-change answer waits for more. */
   judged_count?: number;
+  /** "rewrite" for a proposal from "Rewrite from examples". */
+  mode?: "rewrite";
+  /** A rewrite's judged highlights sent to the model. */
+  example_count?: number;
   /** Set on a failed draft. */
   error?: string;
 }

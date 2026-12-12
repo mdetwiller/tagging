@@ -13,6 +13,8 @@ interface Props {
   unlock: BulkUnlock;
   sessionCount: number;
   onCheckDrift: () => void;
+  /** "Rewrite from examples": a proposal written fresh from the judged highlights. */
+  onRewrite: () => void;
   /** After a name, definition or threshold edit is saved. */
   onEdited: () => void | Promise<void>;
   /** The proposal panel slot. */
@@ -132,6 +134,7 @@ export default function CodeHeader({
   unlock,
   sessionCount,
   onCheckDrift,
+  onRewrite,
   onEdited,
   children,
   run,
@@ -244,6 +247,15 @@ export default function CodeHeader({
       Check for drift
     </button>
   );
+  const rewriteButton = (
+    <button
+      className="btn-quiet"
+      onClick={onRewrite}
+      title="Drafts a new name, definition and rules from every highlight you've judged, ignoring the current ones. You review it like any proposal."
+    >
+      Rewrite from examples
+    </button>
+  );
   const tagAllButton = (
     <button
       className="btn-primary"
@@ -273,6 +285,7 @@ export default function CodeHeader({
         <div className="ch-buttons">
           {primary}
           {driftButton(primary === null)}
+          {rewriteButton}
         </div>
         <div className="muted ch-session">{sessionCount} judged this session</div>
         {primary === tagAllButton && unlock.agreement.n > 0 && (
@@ -292,6 +305,7 @@ export default function CodeHeader({
       <div className="ch-actions">
         <div className="ch-buttons">
           {driftButton(false)}
+          {rewriteButton}
           {stage === "tagged" && bulkState === "done" && onMarkComplete && (
             <button
               className="btn-primary"
